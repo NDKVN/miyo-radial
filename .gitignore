@@ -7,3 +7,6 @@ self_test.log
 # Python caches
 scripts/__pycache__/
 *.pyc
+
+# Rust build artifacts
+rust/target/
