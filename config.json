@@ -1,0 +1,46 @@
+﻿{
+  "TriggerMode": "AltLeftClick",
+  "FnVkCode": 0,
+  "FnScanCode": 0,
+  "FnDetected": false,
+  "FirstRunDone": true,
+  "AutoStartConfigured": true,
+  "ShowToasts": true,
+  "Theme": "CyberNeon",
+  "EnableSounds": true,
+  "SmartContextSlice": true,
+  "Slices": [
+    {
+      "Direction": "Top",
+      "Label": "Copy Path",
+      "Icon": "",
+      "Action": "copy_path",
+      "Command": "",
+      "AccentColor": "#38BDF8"
+    },
+    {
+      "Direction": "Right",
+      "Label": "PDF → Word",
+      "Icon": "",
+      "Action": "pdf_to_word",
+      "Command": "",
+      "AccentColor": "#60A5FA"
+    },
+    {
+      "Direction": "Bottom",
+      "Label": "Nén ZIP",
+      "Icon": "",
+      "Action": "compress_zip",
+      "Command": "",
+      "AccentColor": "#34D399"
+    },
+    {
+      "Direction": "Left",
+      "Label": "Thuộc tính",
+      "Icon": "",
+      "Action": "properties",
+      "Command": "",
+      "AccentColor": "#FBBF24"
+    }
+  ]
+}

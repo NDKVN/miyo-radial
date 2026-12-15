@@ -1,0 +1,9 @@
+# Runtime logs and build output
+miyo.log
+self_test.log
+*.exe
+*.pdb
+
+# Python caches
+scripts/__pycache__/
+*.pyc
