@@ -3,6 +3,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use windows::Win32::System::SystemInformation::GetLocalTime;
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -141,10 +142,19 @@ pub fn init_log() {
     }
 }
 
+pub fn safe_tail(s: &str, max_chars: usize) -> String {
+    let total = s.chars().count();
+    if total <= max_chars {
+        return s.to_string();
+    }
+    s.chars().skip(total - max_chars).collect()
+}
+
 pub fn log_line(msg: &str) {
     let _guard = LOG_LOCK.lock();
+    let st = unsafe { GetLocalTime() };
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_path()) {
-        let _ = writeln!(f, "[Rust] {}", msg);
+        let _ = writeln!(f, "[{:02}:{:02}:{:02}] [Rust] {}", st.wHour, st.wMinute, st.wSecond, msg);
     }
 }
 

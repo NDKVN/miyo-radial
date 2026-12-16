@@ -23,12 +23,14 @@ use windows::Win32::Graphics::GdiPlus::{
     StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter, TextRenderingHintAntiAliasGridFit, UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, KillTimer, PostMessageW, RegisterClassW, SetForegroundWindow, SetTimer,
-    SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, SWP_NOACTIVATE, SW_HIDE, SW_SHOW, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    BringWindowToTop, CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowThreadProcessId, KillTimer,
+    PostMessageW, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
+    HWND_TOPMOST, SWP_NOACTIVATE, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_KEYDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub const WM_APP_EXECUTE_ACTION: u32 = WM_APP + 110;
@@ -212,7 +214,7 @@ pub fn show_at(phys_x: i32, phys_y: i32, target_path: &str) {
         st.hovered_idx = -1;
         st.center_hovered = false;
         st.pointer_visible = false;
-        st.open_progress = 0.0;
+        st.open_progress = 0.25;
         st.pop_progress = [0.0; 4];
 
         rebuild_slots(st);
@@ -243,10 +245,15 @@ pub fn show_at(phys_x: i32, phys_y: i32, target_path: &str) {
             let _ = SetWindowPos(st.hwnd, HWND_TOPMOST, left, top, px_size, px_size, SWP_NOACTIVATE);
             st.visible = true;
             hooks::set_menu_state(st.hwnd, true);
+            hooks::set_menu_bounds(
+                left + px_size / 2,
+                top + px_size / 2,
+                ((BASE_OUTER_R + 24.0) * st.scale).round() as i32,
+            );
 
             render_and_present(st);
-            ShowWindow(st.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(st.hwnd);
+            let _ = ShowWindow(st.hwnd, SW_SHOW);
+            force_foreground(st.hwnd);
         }
 
         sound::play_open(st.config.enable_sounds);
@@ -301,7 +308,7 @@ fn hide_menu_inner(st: &mut RadialState) {
     }
     if st.visible {
         unsafe {
-            ShowWindow(st.hwnd, SW_HIDE);
+            let _ = ShowWindow(st.hwnd, SW_HIDE);
         }
         st.visible = false;
     }
@@ -317,6 +324,22 @@ fn start_anim_if_needed(st: &mut RadialState) {
             SetTimer(st.hwnd, ANIM_TIMER_ID, 16, None);
         }
         st.timer_running = true;
+    }
+}
+
+unsafe fn force_foreground(hwnd: HWND) {
+    let fg = GetForegroundWindow();
+    let cur_tid = GetCurrentThreadId();
+    let fg_tid = if !fg.0.is_null() {
+        GetWindowThreadProcessId(fg, None)
+    } else {
+        0
+    };
+    let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+    let _ = BringWindowToTop(hwnd);
+    let _ = SetForegroundWindow(hwnd);
+    if attached {
+        let _ = AttachThreadInput(cur_tid, fg_tid, false);
     }
 }
 

@@ -1,8 +1,9 @@
 use crate::config::AppConfig;
 use crate::explorer::is_explorer_file_view;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_OEM_3};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetAncestor, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WindowFromPoint,
@@ -18,7 +19,11 @@ pub const WM_APP_CLICKED_OUTSIDE: u32 = WM_APP + 103;
 static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 static MENU_HWND: AtomicIsize = AtomicIsize::new(0);
 static MENU_VISIBLE: AtomicBool = AtomicBool::new(false);
+static MENU_CX: AtomicI32 = AtomicI32::new(0);
+static MENU_CY: AtomicI32 = AtomicI32::new(0);
+static MENU_HIT_RADIUS: AtomicI32 = AtomicI32::new(160);
 static SWALLOWED_DOWN: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_DOWN_TICK: AtomicU64 = AtomicU64::new(0);
 static FN_HELD: AtomicBool = AtomicBool::new(false);
 
 static TRIGGER_MODE_CODE: AtomicU32 = AtomicU32::new(0); // 0=AltLeft,1=FnLeft,2=AltRight,3=CtrlAltLeft,4=TildeLeft,5=Middle,6=X1
@@ -43,6 +48,19 @@ fn encode_mode(mode: &str) -> u32 {
 pub fn set_menu_state(menu_hwnd: HWND, visible: bool) {
     MENU_HWND.store(menu_hwnd.0 as isize, Ordering::Relaxed);
     MENU_VISIBLE.store(visible, Ordering::Relaxed);
+}
+
+pub fn set_menu_bounds(cx: i32, cy: i32, radius: i32) {
+    MENU_CX.store(cx, Ordering::Relaxed);
+    MENU_CY.store(cy, Ordering::Relaxed);
+    MENU_HIT_RADIUS.store(radius, Ordering::Relaxed);
+}
+
+pub fn reinstall(controller_hwnd: HWND, cfg: &AppConfig) -> bool {
+    uninstall();
+    SWALLOWED_DOWN.store(false, Ordering::Relaxed);
+    FN_HELD.store(false, Ordering::Relaxed);
+    install(controller_hwnd, cfg)
 }
 
 pub fn update_config(cfg: &AppConfig) {
@@ -132,6 +150,15 @@ unsafe extern "system" fn mouse_hook_proc(ncode: i32, wparam: WPARAM, lparam: LP
         let mode = TRIGGER_MODE_CODE.load(Ordering::Relaxed);
         let menu_visible = MENU_VISIBLE.load(Ordering::Relaxed);
 
+        // Self-heal SWALLOWED_DOWN if a mouse-up was lost (e.g., UAC/sleep/window switch)
+        if SWALLOWED_DOWN.load(Ordering::Relaxed) {
+            let now = GetTickCount64();
+            let started = SWALLOWED_DOWN_TICK.load(Ordering::Relaxed);
+            if now.saturating_sub(started) > 4000 {
+                SWALLOWED_DOWN.store(false, Ordering::Relaxed);
+            }
+        }
+
         if !menu_visible {
             if SWALLOWED_DOWN.load(Ordering::Relaxed) && is_trigger_up(mode, msg) {
                 SWALLOWED_DOWN.store(false, Ordering::Relaxed);
@@ -153,6 +180,7 @@ unsafe extern "system" fn mouse_hook_proc(ncode: i32, wparam: WPARAM, lparam: LP
             let hwnd = WindowFromPoint(ms.pt);
             if is_explorer_file_view(hwnd) {
                 SWALLOWED_DOWN.store(true, Ordering::Relaxed);
+                SWALLOWED_DOWN_TICK.store(GetTickCount64(), Ordering::Relaxed);
                 let ctrl = HWND(CONTROLLER_HWND.load(Ordering::Relaxed) as *mut std::ffi::c_void);
                 let _ = PostMessageW(ctrl, WM_APP_TRIGGER_PRESSED, pack_xy(ms.pt.x, ms.pt.y), LPARAM(hwnd.0 as isize));
                 return LRESULT(1);
@@ -165,11 +193,16 @@ unsafe extern "system" fn mouse_hook_proc(ncode: i32, wparam: WPARAM, lparam: LP
             return LRESULT(1);
         } else if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN {
             let ms = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-            let root = GetAncestor(WindowFromPoint(ms.pt), GA_ROOT);
-            let menu_hwnd = HWND(MENU_HWND.load(Ordering::Relaxed) as *mut std::ffi::c_void);
-            if !menu_hwnd.0.is_null() && root != menu_hwnd {
-                let ctrl = HWND(CONTROLLER_HWND.load(Ordering::Relaxed) as *mut std::ffi::c_void);
-                let _ = PostMessageW(ctrl, WM_APP_CLICKED_OUTSIDE, WPARAM(0), LPARAM(0));
+            let dx = (ms.pt.x - MENU_CX.load(Ordering::Relaxed)) as i64;
+            let dy = (ms.pt.y - MENU_CY.load(Ordering::Relaxed)) as i64;
+            let r = MENU_HIT_RADIUS.load(Ordering::Relaxed) as i64;
+            if dx * dx + dy * dy > r * r {
+                let root = GetAncestor(WindowFromPoint(ms.pt), GA_ROOT);
+                let menu_hwnd = HWND(MENU_HWND.load(Ordering::Relaxed) as *mut std::ffi::c_void);
+                if !menu_hwnd.0.is_null() && root != menu_hwnd {
+                    let ctrl = HWND(CONTROLLER_HWND.load(Ordering::Relaxed) as *mut std::ffi::c_void);
+                    let _ = PostMessageW(ctrl, WM_APP_CLICKED_OUTSIDE, WPARAM(0), LPARAM(0));
+                }
             }
         }
     }

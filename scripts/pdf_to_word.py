@@ -19,8 +19,13 @@ def main():
     docx_path = sys.argv[2]
     file_size = os.path.getsize(pdf_path)
 
-    cv = Converter(pdf_path)
+    cv = None
     try:
+        cv = Converter(pdf_path)
+        if getattr(cv.fitz_doc, "is_encrypted", False):
+            sys.stderr.write("File PDF đang bị khóa mật khẩu.\n")
+            sys.exit(1)
+
         page_count = len(cv.fitz_doc)
         use_mp = (page_count >= 12) or (file_size >= 2 * 1024 * 1024 and page_count >= 6)
         if use_mp:
@@ -29,8 +34,15 @@ def main():
             cv.convert(docx_path, start=0, end=None, multi_processing=True, cpu_count=workers)
         else:
             cv.convert(docx_path, start=0, end=None, multi_processing=False)
+    except Exception as exc:
+        sys.stderr.write(str(exc) + "\n")
+        sys.exit(1)
     finally:
-        cv.close()
+        if cv is not None:
+            try:
+                cv.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

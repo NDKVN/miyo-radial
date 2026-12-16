@@ -10,12 +10,13 @@ mod toast;
 
 use crate::actions::to_wide_null;
 use crate::config::{
-    config_path, exe_dir, init_log, load_config, log_line, save_config, trigger_display_name, AppConfig,
+    config_path, exe_dir, init_log, load_config, log_line, safe_tail, save_config, trigger_display_name, AppConfig,
 };
 use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::GdiPlus::{
@@ -37,14 +38,17 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, GetSystemMetrics, MessageBoxW, PostQuitMessage, RegisterClassW, SetForegroundWindow,
-    TrackPopupMenu, TranslateMessage, HICON, MB_ICONINFORMATION, MB_OK, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CYSCREEN, TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND,
-    WM_DESTROY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW,
+    GetCursorPos, GetMessageW, GetSystemMetrics, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, MB_ICONINFORMATION,
+    MB_OK, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, SM_CXSCREEN, SM_CYSCREEN,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, WM_APP, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WNDCLASSW,
 };
 
 const WM_TRAY_ICON: u32 = WM_APP + 1;
 const WM_APP_SHOW_RESOLVED: u32 = WM_APP + 120;
+const PBT_APMRESUMESUSPEND_CODE: usize = 0x07;
+const PBT_APMRESUMEAUTOMATIC_CODE: usize = 0x12;
 
 const CMD_DEMO: u32 = 1001;
 const CMD_THEME_CYBER: u32 = 1010;
@@ -56,16 +60,25 @@ const CMD_SOUNDS: u32 = 1021;
 const CMD_OPEN_CONFIG: u32 = 1030;
 const CMD_RELOAD_CONFIG: u32 = 1031;
 const CMD_STARTUP: u32 = 1032;
+const CMD_REINSTALL_HOOKS: u32 = 1033;
 const CMD_EXIT: u32 = 1099;
 
 const STARTUP_REG_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_APP_NAME: &str = "MiyoRadial";
 
+static RESOLVING: AtomicBool = AtomicBool::new(false);
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+struct ResolveGuard;
+impl Drop for ResolveGuard {
+    fn drop(&mut self) {
+        RESOLVING.store(false, Ordering::Release);
+    }
+}
+
 struct AppState {
-    ctrl_hwnd: HWND,
     config: AppConfig,
     tray_icon: HICON,
-    pending_show: Option<(i32, i32, String)>,
 }
 
 thread_local! {
@@ -77,6 +90,10 @@ fn notify_toast(msg: &str, ms: u32) {
 }
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        log_line(&format!("PANIC: {}", info));
+    }));
+
     unsafe {
         let _ = SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
     }
@@ -122,23 +139,26 @@ fn main() {
     let mut cfg = load_config();
     log_line(&format!("MiyoRadialRs starting. TriggerMode={}", cfg.trigger_mode));
 
-    if !cfg.auto_start_configured {
+    if !cfg.auto_start_configured || is_startup_enabled() {
         set_startup_enabled(true);
-        cfg.auto_start_configured = true;
-        save_config(&cfg);
+        if !cfg.auto_start_configured {
+            cfg.auto_start_configured = true;
+            save_config(&cfg);
+        }
     }
 
+    let tb_msg = unsafe { RegisterWindowMessageW(PCWSTR(to_wide_null("TaskbarCreated").as_ptr())) };
+    WM_TASKBAR_CREATED.store(tb_msg, Ordering::Relaxed);
+
     let ctrl_hwnd = create_controller_window();
-    toast::init_toast_window();
+    toast::init_toast_window(ctrl_hwnd);
     let _radial_hwnd = radial::init_radial_window(ctrl_hwnd, &cfg);
     let tray_icon = unsafe { create_tray_icon() };
 
     APP_STATE.with(|cell| {
         *cell.borrow_mut() = Some(AppState {
-            ctrl_hwnd,
             config: cfg.clone(),
             tray_icon,
-            pending_show: None,
         });
     });
 
@@ -335,6 +355,7 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG as usize, PCWSTR(to_wide_null("Mở cấu hình (config.json)").as_ptr()));
     let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD_CONFIG as usize, PCWSTR(to_wide_null("Tải lại cấu hình").as_ptr()));
+    let _ = AppendMenuW(menu, MF_STRING, CMD_REINSTALL_HOOKS as usize, PCWSTR(to_wide_null("Khởi động lại Hook").as_ptr()));
 
     let start_flag = MF_STRING | if is_startup_enabled() { MF_CHECKED } else { MF_UNCHECKED };
     let _ = AppendMenuW(menu, start_flag, CMD_STARTUP as usize, PCWSTR(to_wide_null("Khởi động cùng Windows").as_ptr()));
@@ -399,23 +420,54 @@ fn set_startup_enabled(enable: bool) {
 }
 
 unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let tb_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if tb_msg != 0 && msg == tb_msg {
+        APP_STATE.with(|c| {
+            if let Some(st) = c.borrow().as_ref() {
+                add_tray_icon(hwnd, st.tray_icon, &st.config);
+                log_line("Tray icon restored after TaskbarCreated");
+            }
+        });
+        return LRESULT(0);
+    }
+
     match msg {
+        WM_POWERBROADCAST => {
+            if wparam.0 == PBT_APMRESUMEAUTOMATIC_CODE || wparam.0 == PBT_APMRESUMESUSPEND_CODE {
+                APP_STATE.with(|c| {
+                    if let Some(st) = c.borrow().as_ref() {
+                        let ok = hooks::reinstall(hwnd, &st.config);
+                        log_line(&format!("Hooks reinstalled after sleep resume: {}", ok));
+                    }
+                });
+            }
+            return LRESULT(0);
+        }
+        toast::WM_APP_SHOW_TOAST => {
+            toast::handle_show_toast_on_ui(lparam);
+            return LRESULT(0);
+        }
         hooks::WM_APP_TRIGGER_PRESSED => {
+            if RESOLVING
+                .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                return LRESULT(0);
+            }
             let (px, py) = hooks::unpack_xy(wparam);
             let clicked_hwnd_raw = lparam.0;
             let ctrl_raw = hwnd.0 as isize;
             std::thread::spawn(move || {
+                let _guard = ResolveGuard;
                 let clicked_hwnd = HWND(clicked_hwnd_raw as *mut std::ffi::c_void);
                 let ctrl_hwnd = HWND(ctrl_raw as *mut std::ffi::c_void);
-                if let Some(resolved) = explorer::resolve_file_at_point(px, py, clicked_hwnd) {
+                let res = std::panic::catch_unwind(|| explorer::resolve_file_at_point(px, py, clicked_hwnd));
+                if let Ok(Some(resolved)) = res {
                     log_line(&format!("ResolvedPath={}", resolved));
                     let boxed = Box::into_raw(Box::new((px, py, resolved)));
-                    let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
-                        ctrl_hwnd,
-                        WM_APP_SHOW_RESOLVED,
-                        WPARAM(0),
-                        LPARAM(boxed as isize),
-                    );
+                    if PostMessageW(ctrl_hwnd, WM_APP_SHOW_RESOLVED, WPARAM(0), LPARAM(boxed as isize)).is_err() {
+                        drop(Box::from_raw(boxed));
+                    }
                 }
             });
             return LRESULT(0);
@@ -544,6 +596,24 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         }
                     });
                 }
+                CMD_REINSTALL_HOOKS => {
+                    APP_STATE.with(|c| {
+                        if let Some(st) = c.borrow().as_ref() {
+                            let ok = hooks::reinstall(hwnd, &st.config);
+                            log_line(&format!("Manual hook reinstall: {}", ok));
+                            if st.config.show_toasts {
+                                toast::show_toast(
+                                    if ok {
+                                        "Đã khởi động lại Hook thành công!"
+                                    } else {
+                                        "Lỗi khởi động lại Hook!"
+                                    },
+                                    2200,
+                                );
+                            }
+                        }
+                    });
+                }
                 CMD_STARTUP => {
                     let next = !is_startup_enabled();
                     set_startup_enabled(next);
@@ -598,9 +668,17 @@ fn run_self_test_inner() -> Result<(), String> {
 
     sound::play_hover(false);
     let ctrl = create_controller_window();
-    toast::init_toast_window();
+    toast::init_toast_window(ctrl);
+    toast::render_self_test_toast();
     let _r = radial::init_radial_window(ctrl, &cfg);
     radial::render_self_test_themes(&cfg);
+
+    // Verify safe UTF-8 truncation with Vietnamese multi-byte characters
+    let vn = "Lỗi chuyển đổi tiếng Việt có dấu ✓✓✓";
+    let tailed = safe_tail(vn, 10);
+    if tailed.is_empty() {
+        return Err("safe_tail failed".to_string());
+    }
 
     let temp_dir = std::env::temp_dir().join(format!("MiyoRustTest_{}", std::process::id()));
     fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;

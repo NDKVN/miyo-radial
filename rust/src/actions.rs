@@ -1,4 +1,4 @@
-use crate::config::{exe_dir, log_line, SliceConfig};
+use crate::config::{exe_dir, log_line, safe_tail, SliceConfig};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -132,7 +132,7 @@ pub fn execute_action(slice: &SliceConfig, target_path: &str, show_toasts: bool,
         "compress_zip" => {
             let p = target_path.to_string();
             toast(&format!("Đang nén ZIP: {}...", file_name), 10000);
-            std::thread::spawn(move || match create_zip_archive(&p) {
+            spawn_guarded("compress_zip", toast, move || match create_zip_archive(&p) {
                 Ok(out) => {
                     let out_name = Path::new(&out).file_name().and_then(|n| n.to_str()).unwrap_or("archive.zip");
                     toast(&format!("Đã nén xong: {}", out_name), 2600);
@@ -143,7 +143,7 @@ pub fn execute_action(slice: &SliceConfig, target_path: &str, show_toasts: bool,
         "extract_zip" => {
             let p = target_path.to_string();
             toast(&format!("Đang giải nén: {}...", file_name), 10000);
-            std::thread::spawn(move || match extract_zip_archive(&p) {
+            spawn_guarded("extract_zip", toast, move || match extract_zip_archive(&p) {
                 Ok(out) => {
                     let out_name = Path::new(&out).file_name().and_then(|n| n.to_str()).unwrap_or("extracted");
                     toast(&format!("Đã giải nén vào: {}", out_name), 3000);
@@ -153,7 +153,7 @@ pub fn execute_action(slice: &SliceConfig, target_path: &str, show_toasts: bool,
         }
         "duplicate_file" => {
             let p = target_path.to_string();
-            std::thread::spawn(move || match duplicate_file(&p) {
+            spawn_guarded("duplicate_file", toast, move || match duplicate_file(&p) {
                 Ok(out) => {
                     let out_name = Path::new(&out).file_name().and_then(|n| n.to_str()).unwrap_or("copy");
                     toast(&format!("Đã nhân bản: {}", out_name), 2600);
@@ -173,7 +173,7 @@ pub fn execute_action(slice: &SliceConfig, target_path: &str, show_toasts: bool,
             }
             let p = target_path.to_string();
             toast(&format!("Đang chuyển PDF → Word: {}...", file_name), 15000);
-            std::thread::spawn(move || match convert_pdf_to_word(&p) {
+            spawn_guarded("pdf_to_word", toast, move || match convert_pdf_to_word(&p) {
                 Ok(out) => {
                     let out_name = Path::new(&out).file_name().and_then(|n| n.to_str()).unwrap_or("output.docx");
                     toast(&format!("Đã chuyển xong: {}", out_name), 3200);
@@ -187,7 +187,7 @@ pub fn execute_action(slice: &SliceConfig, target_path: &str, show_toasts: bool,
         "image_to_pdf" => {
             let p = target_path.to_string();
             toast(&format!("Đang chuyển Ảnh → PDF: {}...", file_name), 10000);
-            std::thread::spawn(move || match convert_image_to_pdf(&p) {
+            spawn_guarded("image_to_pdf", toast, move || match convert_image_to_pdf(&p) {
                 Ok(out) => {
                     let out_name = Path::new(&out).file_name().and_then(|n| n.to_str()).unwrap_or("output.pdf");
                     toast(&format!("Đã tạo PDF: {}", out_name), 3000);
@@ -493,27 +493,87 @@ pub fn convert_image_to_pdf(image_path: &str) -> Result<String, String> {
     Ok(out_pdf.to_string_lossy().to_string())
 }
 
+fn spawn_guarded<F, T>(label: &'static str, toast: T, f: F)
+where
+    F: FnOnce() + Send + 'static + std::panic::UnwindSafe,
+    T: Fn(&str, u32) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        if let Err(payload) = std::panic::catch_unwind(f) {
+            let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic".to_string()
+            };
+            log_line(&format!("Worker panic in {}: {}", label, msg));
+            toast("Có lỗi nội bộ xảy ra, xem miyo.log để biết chi tiết.", 3200);
+        }
+    });
+}
+
 fn run_python_script(script: &PathBuf, input_path: &str, output_path: &PathBuf) -> Result<(), String> {
     let py = resolve_python_exe();
     let out_str = output_path.to_string_lossy().to_string();
     let script_str = script.to_string_lossy().to_string();
-    let output = Command::new(py)
+    let mut child = Command::new(py)
         .args(["-O", "-W", "ignore", &script_str, input_path, &out_str])
         .env("PYTHONIOENCODING", "utf-8")
         .creation_flags(CREATE_NO_WINDOW)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .output()
+        .spawn()
         .map_err(|e| format!("Không thể chạy Python: {}", e))?;
 
-    if !output.status.success() || !output_path.exists() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || {
+        if let Some(mut s) = stdout_pipe {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+        }
+    });
+    let err_handle = std::thread::spawn(move || -> String {
+        if let Some(mut s) = stderr_pipe {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            String::from_utf8_lossy(&buf).trim().to_string()
+        } else {
+            String::new()
+        }
+    });
+
+    let start = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(180);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
+                    return Err("Quá thời gian xử lý (180 giây).".to_string());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                return Err(format!("Lỗi theo dõi tiến trình: {}", e));
+            }
+        }
+    };
+
+    let _ = out_handle.join();
+    let err = err_handle.join().unwrap_or_default();
+
+    if !status.success() || !output_path.exists() {
         return Err(if err.is_empty() {
             "Chuyển đổi thất bại.".to_string()
-        } else if err.len() > 200 {
-            err[err.len() - 200..].to_string()
         } else {
-            err
+            safe_tail(&err, 200)
         });
     }
     Ok(())

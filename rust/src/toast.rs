@@ -18,14 +18,16 @@ use windows::Win32::Graphics::GdiPlus::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetCursorPos, KillTimer, RegisterClassW, SetTimer, ShowWindow,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_TIMER, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, KillTimer, PostMessageW, RegisterClassW, SetTimer, ShowWindow,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E200B;
+pub const WM_APP_SHOW_TOAST: u32 = WM_APP + 125;
 
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
+static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
 const TOAST_TIMER_ID: usize = 77;
 
 #[inline]
@@ -85,7 +87,8 @@ pub unsafe fn apply_layered_gdip_bitmap(hwnd: HWND, bmp: *mut GpBitmap, left: i3
     ReleaseDC(None, screen_dc);
 }
 
-pub fn init_toast_window() {
+pub fn init_toast_window(controller_hwnd: HWND) {
+    CONTROLLER_HWND.store(controller_hwnd.0 as isize, Ordering::Relaxed);
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let cls_name = to_wide_null("MiyoToastLayered");
@@ -119,6 +122,28 @@ pub fn init_toast_window() {
 }
 
 pub fn show_toast(msg: &str, duration_ms: u32) {
+    let ctrl_val = CONTROLLER_HWND.load(Ordering::Relaxed);
+    if ctrl_val == 0 {
+        return;
+    }
+    let ctrl = HWND(ctrl_val as *mut std::ffi::c_void);
+    let boxed = Box::into_raw(Box::new((msg.to_string(), duration_ms)));
+    unsafe {
+        if PostMessageW(ctrl, WM_APP_SHOW_TOAST, WPARAM(0), LPARAM(boxed as isize)).is_err() {
+            drop(Box::from_raw(boxed));
+        }
+    }
+}
+
+pub fn handle_show_toast_on_ui(lparam: LPARAM) {
+    if lparam.0 == 0 {
+        return;
+    }
+    let (msg, duration_ms) = unsafe { *Box::from_raw(lparam.0 as *mut (String, u32)) };
+    show_toast_on_ui(&msg, duration_ms);
+}
+
+pub fn show_toast_on_ui(msg: &str, duration_ms: u32) {
     let hwnd_val = TOAST_HWND.load(Ordering::Relaxed);
     if hwnd_val == 0 {
         return;
@@ -127,9 +152,20 @@ pub fn show_toast(msg: &str, duration_ms: u32) {
     unsafe {
         let _ = KillTimer(hwnd, TOAST_TIMER_ID);
         render_toast(hwnd, msg);
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let dur = if duration_ms == 0 { 2000 } else { duration_ms };
         SetTimer(hwnd, TOAST_TIMER_ID, dur, None);
+    }
+}
+
+pub fn render_self_test_toast() {
+    let hwnd_val = TOAST_HWND.load(Ordering::Relaxed);
+    if hwnd_val == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
+    unsafe {
+        render_toast(hwnd, "Self-test tiếng Việt ✓");
     }
 }
 
@@ -279,7 +315,7 @@ unsafe fn render_toast(hwnd: HWND, msg: &str) {
 unsafe extern "system" fn toast_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_TIMER && wparam.0 == TOAST_TIMER_ID {
         let _ = KillTimer(hwnd, TOAST_TIMER_ID);
-        ShowWindow(hwnd, SW_HIDE);
+        let _ = ShowWindow(hwnd, SW_HIDE);
         return LRESULT(0);
     }
     DefWindowProcW(hwnd, msg, wparam, lparam)
