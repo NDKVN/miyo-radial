@@ -140,7 +140,8 @@ fn main() {
 
     init_log();
     let mut cfg = load_config();
-    log_line(&format!("MiyoRadialRs starting. TriggerMode={}", cfg.trigger_mode));
+    toast::set_light_theme(cfg.theme.eq_ignore_ascii_case("FrostedLight"));
+    log_line(&format!("MiyoRadial starting. TriggerMode={}", cfg.trigger_mode));
 
     if !cfg.auto_start_configured || is_startup_enabled() {
         set_startup_enabled(true);
@@ -184,7 +185,7 @@ fn main() {
     if !silent_start && cfg.show_toasts {
         toast::show_toast(
             &format!(
-                "Miyo Radial Rust ({} • Ctrl+Alt×2 Launcher)",
+                "Miyo Radial ({} • Ctrl+Alt×2)",
                 trigger_display_name(&cfg.trigger_mode)
             ),
             2200,
@@ -200,7 +201,9 @@ fn main() {
     }
 
     hooks::uninstall();
+    radial::cleanup();
     launcher::cleanup();
+    toast::cleanup_gdip_cache();
     remove_tray_icon(ctrl_hwnd);
     unsafe {
         if !tray_icon.0.is_null() {
@@ -293,7 +296,7 @@ fn add_tray_icon(hwnd: HWND, icon: HICON, cfg: &AppConfig) {
         hIcon: icon,
         ..Default::default()
     };
-    fill_tip(&mut nid.szTip, &format!("Miyo Radial Rust ({})", trigger_display_name(&cfg.trigger_mode)));
+    fill_tip(&mut nid.szTip, &format!("Miyo Radial ({})", trigger_display_name(&cfg.trigger_mode)));
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &nid);
     }
@@ -307,7 +310,7 @@ fn update_tray_tip(hwnd: HWND, cfg: &AppConfig) {
         uFlags: NIF_TIP,
         ..Default::default()
     };
-    fill_tip(&mut nid.szTip, &format!("Miyo Radial Rust ({})", trigger_display_name(&cfg.trigger_mode)));
+    fill_tip(&mut nid.szTip, &format!("Miyo Radial ({})", trigger_display_name(&cfg.trigger_mode)));
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
@@ -326,7 +329,9 @@ fn remove_tray_icon(hwnd: HWND) {
 }
 
 unsafe fn show_tray_menu(hwnd: HWND) {
-    let cfg = APP_STATE.with(|c| c.borrow().as_ref().map(|s| s.config.clone())).unwrap_or_default();
+    let cfg = APP_STATE
+        .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| s.config.clone())))
+        .unwrap_or_default();
     let Ok(menu) = CreatePopupMenu() else {
         return;
     };
@@ -334,12 +339,17 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let _ = DestroyMenu(menu);
         return;
     };
+    let Ok(opts_menu) = CreatePopupMenu() else {
+        let _ = DestroyMenu(theme_menu);
+        let _ = DestroyMenu(menu);
+        return;
+    };
 
     let themes = [
-        (CMD_THEME_CYBER, "Cyber Neon", "CyberNeon"),
-        (CMD_THEME_SAKURA, "Sakura Glow", "SakuraGlow"),
-        (CMD_THEME_MATRIX, "Matrix Hacker", "MatrixHacker"),
+        (CMD_THEME_CYBER, "Midnight Slate", "CyberNeon"),
         (CMD_THEME_LIGHT, "Frosted Light", "FrostedLight"),
+        (CMD_THEME_SAKURA, "Soft Sakura", "SakuraGlow"),
+        (CMD_THEME_MATRIX, "Deep Emerald", "MatrixHacker"),
     ];
     for (id, label, key) in themes {
         let flag = if cfg.theme.eq_ignore_ascii_case(key) {
@@ -350,43 +360,80 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(theme_menu, flag, id as usize, PCWSTR(to_wide_null(label).as_ptr()));
     }
 
+    let launcher_flag = MF_STRING | if cfg.enable_launcher { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(
+        opts_menu,
+        launcher_flag,
+        CMD_ENABLE_LAUNCHER as usize,
+        PCWSTR(to_wide_null("Bảng ứng dụng nhanh (Ctrl + Alt×2)").as_ptr()),
+    );
+    let smart_flag = MF_STRING | if cfg.smart_context_slice { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(
+        opts_menu,
+        smart_flag,
+        CMD_SMART_SLICE as usize,
+        PCWSTR(to_wide_null("Ô thông minh theo loại file").as_ptr()),
+    );
+    let snd_flag = MF_STRING | if cfg.enable_sounds { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(
+        opts_menu,
+        snd_flag,
+        CMD_SOUNDS as usize,
+        PCWSTR(to_wide_null("Âm thanh hiệu ứng").as_ptr()),
+    );
+    let _ = AppendMenuW(opts_menu, MF_SEPARATOR, 0, None);
+    let start_flag = MF_STRING | if is_startup_enabled() { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(
+        opts_menu,
+        start_flag,
+        CMD_STARTUP as usize,
+        PCWSTR(to_wide_null("Khởi động cùng Windows").as_ptr()),
+    );
+    let _ = AppendMenuW(
+        opts_menu,
+        MF_STRING,
+        CMD_REINSTALL_HOOKS as usize,
+        PCWSTR(to_wide_null("Khởi động lại Hook").as_ptr()),
+    );
+
     let _ = AppendMenuW(
         menu,
         MF_STRING,
         CMD_OPEN_LAUNCHER as usize,
-        PCWSTR(to_wide_null("Mở bảng ứng dụng (Ctrl + Alt×2)").as_ptr()),
+        PCWSTR(to_wide_null("Bảng ứng dụng (Ctrl + Alt×2)").as_ptr()),
     );
-    let _ = AppendMenuW(menu, MF_STRING, CMD_DEMO as usize, PCWSTR(to_wide_null("Xem thử Radial Menu (Demo)").as_ptr()));
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_DEMO as usize,
+        PCWSTR(to_wide_null("Xem thử Radial Menu").as_ptr()),
+    );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(
         menu,
         MF_POPUP,
         theme_menu.0 as usize,
-        PCWSTR(to_wide_null("Giao diện (Theme)").as_ptr()),
+        PCWSTR(to_wide_null("Giao diện").as_ptr()),
     );
-
-    let launcher_flag = MF_STRING | if cfg.enable_launcher { MF_CHECKED } else { MF_UNCHECKED };
     let _ = AppendMenuW(
         menu,
-        launcher_flag,
-        CMD_ENABLE_LAUNCHER as usize,
-        PCWSTR(to_wide_null("Bảng ứng dụng nhanh (Ctrl + Alt×2)").as_ptr()),
+        MF_POPUP,
+        opts_menu.0 as usize,
+        PCWSTR(to_wide_null("Tùy chọn").as_ptr()),
     );
-
-    let smart_flag = MF_STRING | if cfg.smart_context_slice { MF_CHECKED } else { MF_UNCHECKED };
-    let _ = AppendMenuW(menu, smart_flag, CMD_SMART_SLICE as usize, PCWSTR(to_wide_null("Ô thông minh theo loại file").as_ptr()));
-
-    let snd_flag = MF_STRING | if cfg.enable_sounds { MF_CHECKED } else { MF_UNCHECKED };
-    let _ = AppendMenuW(menu, snd_flag, CMD_SOUNDS as usize, PCWSTR(to_wide_null("Âm thanh hiệu ứng").as_ptr()));
-
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-    let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG as usize, PCWSTR(to_wide_null("Mở cấu hình (config.json)").as_ptr()));
-    let _ = AppendMenuW(menu, MF_STRING, CMD_RELOAD_CONFIG as usize, PCWSTR(to_wide_null("Tải lại cấu hình").as_ptr()));
-    let _ = AppendMenuW(menu, MF_STRING, CMD_REINSTALL_HOOKS as usize, PCWSTR(to_wide_null("Khởi động lại Hook").as_ptr()));
-
-    let start_flag = MF_STRING | if is_startup_enabled() { MF_CHECKED } else { MF_UNCHECKED };
-    let _ = AppendMenuW(menu, start_flag, CMD_STARTUP as usize, PCWSTR(to_wide_null("Khởi động cùng Windows").as_ptr()));
-
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_OPEN_CONFIG as usize,
+        PCWSTR(to_wide_null("Mở cấu hình (config.json)").as_ptr()),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_RELOAD_CONFIG as usize,
+        PCWSTR(to_wide_null("Tải lại cấu hình").as_ptr()),
+    );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, PCWSTR(to_wide_null("Thoát").as_ptr()));
 
@@ -403,7 +450,9 @@ fn show_demo_radial() {
         let cy = GetSystemMetrics(SM_CYSCREEN) / 2;
         let cfg_p = config_path();
         if !cfg_p.exists() {
-            let cfg = APP_STATE.with(|c| c.borrow().as_ref().map(|s| s.config.clone())).unwrap_or_default();
+            let cfg = APP_STATE
+                .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| s.config.clone())))
+                .unwrap_or_default();
             save_config(&cfg);
         }
         radial::show_at(cx, cy, &cfg_p.to_string_lossy());
@@ -544,7 +593,8 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
         radial::WM_APP_EXECUTE_ACTION => {
             if let Some((slice, path)) = radial::take_pending_action() {
                 let show_toasts = APP_STATE
-                    .with(|c| c.borrow().as_ref().map(|s| s.config.show_toasts).unwrap_or(true));
+                    .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| s.config.show_toasts)))
+                    .unwrap_or(true);
                 log_line(&format!("ActionSelected: {} -> {}", slice.action, path));
                 actions::execute_action(&slice, &path, show_toasts, notify_toast);
             }
@@ -574,10 +624,10 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 }
                 CMD_THEME_CYBER | CMD_THEME_SAKURA | CMD_THEME_MATRIX | CMD_THEME_LIGHT => {
                     let (key, label) = match cmd {
-                        CMD_THEME_SAKURA => ("SakuraGlow", "Sakura Glow"),
-                        CMD_THEME_MATRIX => ("MatrixHacker", "Matrix Hacker"),
+                        CMD_THEME_SAKURA => ("SakuraGlow", "Soft Sakura"),
+                        CMD_THEME_MATRIX => ("MatrixHacker", "Deep Emerald"),
                         CMD_THEME_LIGHT => ("FrostedLight", "Frosted Light"),
-                        _ => ("CyberNeon", "Cyber Neon"),
+                        _ => ("CyberNeon", "Midnight Slate"),
                     };
                     let updated = APP_STATE.with(|c| {
                         let mut g = c.try_borrow_mut().ok()?;
@@ -587,11 +637,12 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                     });
                     if let Some(cfg) = updated {
                         save_config(&cfg);
+                        toast::set_light_theme(cfg.theme.eq_ignore_ascii_case("FrostedLight"));
                         radial::update_config(&cfg);
                         launcher::update_config(&cfg);
                         sound::play_select(cfg.enable_sounds);
                         if cfg.show_toasts {
-                            toast::show_toast(&format!("Đã đổi giao diện: {}", label), 2000);
+                            toast::show_toast(&format!("Giao diện: {}", label), 2000);
                         }
                     }
                 }
@@ -687,6 +738,7 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                             }
                         }
                     });
+                    toast::set_light_theme(new_cfg.theme.eq_ignore_ascii_case("FrostedLight"));
                     hooks::update_config(&new_cfg);
                     radial::update_config(&new_cfg);
                     launcher::update_config(&new_cfg);
@@ -717,7 +769,9 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                 CMD_STARTUP => {
                     let next = !is_startup_enabled();
                     set_startup_enabled(next);
-                    let show = APP_STATE.with(|c| c.borrow().as_ref().map(|s| s.config.show_toasts).unwrap_or(true));
+                    let show = APP_STATE
+                        .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| s.config.show_toasts)))
+                        .unwrap_or(true);
                     if show {
                         toast::show_toast(
                             if next {
@@ -769,12 +823,18 @@ fn run_self_test_inner() -> Result<(), String> {
     sound::play_hover(false);
     let ctrl = create_controller_window();
     toast::init_toast_window(ctrl);
+    toast::set_light_theme(false);
     toast::render_self_test_toast();
+    toast::set_light_theme(true);
+    toast::render_self_test_toast();
+    toast::set_light_theme(cfg.theme.eq_ignore_ascii_case("FrostedLight"));
     let _r = radial::init_radial_window(ctrl, &cfg);
     radial::render_self_test_themes(&cfg);
     let _l = launcher::init_launcher_window(ctrl, &cfg);
     launcher::render_self_test(&cfg);
+    radial::cleanup();
     launcher::cleanup();
+    toast::cleanup_gdip_cache();
 
     // Verify smart right slice routing (including .htm and .mp3 regression cases from miyo.log)
     let def_right = cfg.slices.iter().find(|s| s.direction == "Right").ok_or("Missing Right slice")?;
@@ -791,9 +851,9 @@ fn run_self_test_inner() -> Result<(), String> {
         return Err(format!("Expected pdf_to_word for .pdf, got {}", pdf.action));
     }
 
-    // Verify launcher default app detection found VS Code
-    if cfg.launcher_apps.is_empty() {
-        return Err("launcher_apps should not be empty".to_string());
+    // Verify launcher default app detection found active apps
+    if cfg.active_launcher_apps().is_empty() {
+        return Err("active_launcher_apps should not be empty".to_string());
     }
 
     // Verify safe UTF-8 truncation with Vietnamese multi-byte characters

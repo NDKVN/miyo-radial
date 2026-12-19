@@ -3,7 +3,9 @@ use crate::config::{AppConfig, LauncherApp};
 use crate::hooks;
 use crate::radial::{force_foreground, get_theme_palette, parse_hex_color};
 use crate::sound;
-use crate::toast::{apply_layered_gdip_bitmap, argb, get_dpi_scale_at, PIXEL_FORMAT_32BPP_PARGB};
+use crate::toast::{
+    apply_layered_gdip_bitmap, argb, get_dpi_scale_at, icon_font_family, ui_font_family, PIXEL_FORMAT_32BPP_PARGB,
+};
 use std::cell::RefCell;
 use std::time::Instant;
 use windows::core::PCWSTR;
@@ -11,16 +13,15 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Graphics::GdiPlus::{
     FillModeWinding, GdipAddPathArc, GdipClosePathFigure, GdipCreateBitmapFromHICON, GdipCreateBitmapFromScan0,
-    GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill,
-    GdipCreateStringFormat, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics,
-    GdipDeletePath, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage, GdipDrawImageRectI, GdipDrawLine,
-    GdipDrawPath, GdipDrawString, GdipFillEllipse, GdipFillPath, GdipGetImageGraphicsContext, GdipGraphicsClear,
-    GdipSetInterpolationMode, GdipSetSmoothingMode, GdipSetStringFormatAlign, GdipSetStringFormatFlags,
-    GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming, GdipSetTextRenderingHint, GpBitmap, GpBrush,
-    GpFont, GpFontFamily, GpGraphics, GpPath, GpPen, GpSolidFill, GpStringFormat,
-    InterpolationModeHighQualityBicubic, RectF, SmoothingModeAntiAlias, StringAlignmentCenter,
-    StringAlignmentFar, StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter,
-    TextRenderingHintAntiAliasGridFit, UnitPixel,
+    GdipCreateFont, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipCreateStringFormat, GdipDeleteBrush,
+    GdipDeleteFont, GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage,
+    GdipDrawImageRectI, GdipDrawLine, GdipDrawPath, GdipDrawString, GdipFillPath, GdipGetImageGraphicsContext,
+    GdipGraphicsClear, GdipSetInterpolationMode, GdipSetSmoothingMode, GdipSetStringFormatAlign,
+    GdipSetStringFormatFlags, GdipSetStringFormatLineAlign, GdipSetStringFormatTrimming, GdipSetTextRenderingHint,
+    GpBitmap, GpBrush, GpFont, GpGraphics, GpPath, GpPen, GpSolidFill, GpStringFormat,
+    InterpolationModeHighQualityBicubic, RectF, SmoothingModeAntiAlias, StringAlignmentCenter, StringAlignmentFar,
+    StringAlignmentNear, StringFormatFlagsNoWrap, StringTrimmingEllipsisCharacter, TextRenderingHintAntiAliasGridFit,
+    UnitPixel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -38,12 +39,12 @@ pub const WM_APP_LAUNCH_APP: u32 = WM_APP + 115;
 const ANIM_TIMER_ID: usize = 2;
 
 const COLS_MAX: usize = 4;
-const CARD_W: f64 = 116.0;
-const CARD_H: f64 = 100.0;
-const GAP: f64 = 12.0;
-const PAD_X: f64 = 22.0;
-const PAD_TOP: f64 = 64.0;
-const PAD_BOTTOM: f64 = 22.0;
+const CARD_W: f64 = 104.0;
+const CARD_H: f64 = 90.0;
+const GAP: f64 = 10.0;
+const PAD_X: f64 = 18.0;
+const PAD_TOP: f64 = 54.0;
+const PAD_BOTTOM: f64 = 18.0;
 const SHADOW_MARGIN: f64 = 12.0;
 
 #[derive(Clone)]
@@ -178,6 +179,40 @@ impl LauncherState {
 
 thread_local! {
     static LAUNCHER_STATE: RefCell<Option<LauncherState>> = const { RefCell::new(None) };
+    static LAUNCHER_BACKBUF: RefCell<(i32, i32, *mut GpBitmap)> =
+        const { RefCell::new((0, 0, std::ptr::null_mut())) };
+}
+
+unsafe fn acquire_backbuffer(w: i32, h: i32) -> *mut GpBitmap {
+    let existing = LAUNCHER_BACKBUF.with(|cell| {
+        let mut g = cell.borrow_mut();
+        if g.0 == w && g.1 == h && !g.2.is_null() {
+            Some(g.2)
+        } else {
+            if !g.2.is_null() {
+                let _ = GdipDisposeImage(g.2 as *mut _);
+                g.2 = std::ptr::null_mut();
+            }
+            g.0 = 0;
+            g.1 = 0;
+            None
+        }
+    });
+    if let Some(bmp) = existing {
+        return bmp;
+    }
+    let mut bmp: *mut GpBitmap = std::ptr::null_mut();
+    if GdipCreateBitmapFromScan0(w, h, 0, PIXEL_FORMAT_32BPP_PARGB, None, &mut bmp)
+        == windows::Win32::Graphics::GdiPlus::Ok
+        && !bmp.is_null()
+    {
+        LAUNCHER_BACKBUF.with(|cell| {
+            *cell.borrow_mut() = (w, h, bmp);
+        });
+        bmp
+    } else {
+        std::ptr::null_mut()
+    }
 }
 
 pub fn init_launcher_window(controller_hwnd: HWND, cfg: &AppConfig) -> HWND {
@@ -214,7 +249,7 @@ pub fn init_launcher_window(controller_hwnd: HWND, cfg: &AppConfig) -> HWND {
             hwnd,
             controller_hwnd,
             config: cfg.clone(),
-            apps: cfg.launcher_apps.clone(),
+            apps: cfg.active_launcher_apps(),
             icon_cache: Vec::new(),
             icons_loaded: false,
             hovered_idx: -1,
@@ -239,18 +274,19 @@ pub fn init_launcher_window(controller_hwnd: HWND, cfg: &AppConfig) -> HWND {
 }
 
 pub fn update_config(cfg: &AppConfig) {
+    let active = cfg.active_launcher_apps();
     let snap = LAUNCHER_STATE.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
         let st = guard.as_mut()?;
-        let apps_changed = st.apps.len() != cfg.launcher_apps.len()
+        let apps_changed = st.apps.len() != active.len()
             || st
                 .apps
                 .iter()
-                .zip(cfg.launcher_apps.iter())
+                .zip(active.iter())
                 .any(|(a, b)| a.path != b.path || a.icon_path != b.icon_path || a.name != b.name);
         st.config = cfg.clone();
         if apps_changed {
-            st.apps = cfg.launcher_apps.clone();
+            st.apps = active;
             st.clear_icons();
         }
         if st.visible {
@@ -415,7 +451,7 @@ pub fn render_self_test(cfg: &AppConfig) {
         let mut guard = cell.try_borrow_mut().ok()?;
         let st = guard.as_mut()?;
         st.config = cfg.clone();
-        st.apps = cfg.launcher_apps.clone();
+        st.apps = cfg.active_launcher_apps();
         st.ensure_icons_loaded();
         let cols = st.cols();
         let rows = st.rows();
@@ -439,6 +475,18 @@ pub fn cleanup() {
             if let Some(st) = g.as_mut() {
                 st.clear_icons();
             }
+        }
+    });
+    LAUNCHER_BACKBUF.with(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            if !g.2.is_null() {
+                unsafe {
+                    let _ = GdipDisposeImage(g.2 as *mut _);
+                }
+                g.2 = std::ptr::null_mut();
+            }
+            g.0 = 0;
+            g.1 = 0;
         }
     });
 }
@@ -570,15 +618,12 @@ fn render_snapshot(st: &LauncherSnapshot) {
     let panel_h = ((PAD_TOP + rows as f64 * CARD_H + (rows.saturating_sub(1)) as f64 * GAP + PAD_BOTTOM) * s) as f32;
 
     unsafe {
-        let mut bmp: *mut GpBitmap = std::ptr::null_mut();
-        let mut g: *mut GpGraphics = std::ptr::null_mut();
-        if GdipCreateBitmapFromScan0(st.width, st.height, 0, PIXEL_FORMAT_32BPP_PARGB, None, &mut bmp)
-            != windows::Win32::Graphics::GdiPlus::Ok
-        {
+        let bmp = acquire_backbuffer(st.width, st.height);
+        if bmp.is_null() {
             return;
         }
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
         if GdipGetImageGraphicsContext(bmp as *mut _, &mut g) != windows::Win32::Graphics::GdiPlus::Ok {
-            let _ = GdipDisposeImage(bmp as *mut _);
             return;
         }
 
@@ -586,18 +631,18 @@ fn render_snapshot(st: &LauncherSnapshot) {
         let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
         let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
 
-        // Soft outer panel shadow
-        for (pad, alpha) in [(6.0f32, 18u8), (3.0f32, 32u8)] {
+        // Soft understated outer panel shadow
+        for (pad, alpha) in [(5.0f32, 14u8), (2.5f32, 24u8)] {
             let mut sp: *mut GpPath = std::ptr::null_mut();
             let _ = GdipCreatePath(FillModeWinding, &mut sp);
             if !sp.is_null() {
                 add_round_rect(
                     sp,
                     panel_x - pad * s as f32,
-                    panel_y - pad * s as f32 + 3.0 * s as f32,
+                    panel_y - pad * s as f32 + 2.5 * s as f32,
                     panel_w + pad * 2.0 * s as f32,
                     panel_h + pad * 2.0 * s as f32,
-                    (18.0 + pad) * s as f32,
+                    (16.0 + pad) * s as f32,
                 );
                 let mut sb: *mut GpSolidFill = std::ptr::null_mut();
                 let _ = GdipCreateSolidFill(argb(if theme.is_light { alpha / 2 } else { alpha }, 0, 0, 0), &mut sb);
@@ -613,10 +658,10 @@ fn render_snapshot(st: &LauncherSnapshot) {
         let mut panel_path: *mut GpPath = std::ptr::null_mut();
         let _ = GdipCreatePath(FillModeWinding, &mut panel_path);
         if !panel_path.is_null() {
-            add_round_rect(panel_path, panel_x, panel_y, panel_w, panel_h, 18.0 * s as f32);
+            add_round_rect(panel_path, panel_x, panel_y, panel_w, panel_h, 16.0 * s as f32);
             let (_, cbg) = theme.center_bg;
             let mut pfill: *mut GpSolidFill = std::ptr::null_mut();
-            let _ = GdipCreateSolidFill(argb(242, cbg.r, cbg.g, cbg.b), &mut pfill);
+            let _ = GdipCreateSolidFill(argb(if theme.is_light { 248 } else { 242 }, cbg.r, cbg.g, cbg.b), &mut pfill);
             if !pfill.is_null() {
                 let _ = GdipFillPath(g, pfill as *mut GpBrush, panel_path);
                 let _ = GdipDeleteBrush(pfill as *mut GpBrush);
@@ -624,8 +669,13 @@ fn render_snapshot(st: &LauncherSnapshot) {
 
             let mut pborder: *mut GpPen = std::ptr::null_mut();
             let _ = GdipCreatePen1(
-                argb(120, theme.radar_color.r, theme.radar_color.g, theme.radar_color.b),
-                1.4 * s as f32,
+                argb(
+                    if theme.is_light { 36 } else { 32 },
+                    theme.default_stroke.1.r,
+                    theme.default_stroke.1.g,
+                    theme.default_stroke.1.b,
+                ),
+                1.0 * s as f32,
                 UnitPixel,
                 &mut pborder,
             );
@@ -636,26 +686,24 @@ fn render_snapshot(st: &LauncherSnapshot) {
             let _ = GdipDeletePath(panel_path);
         }
 
-        let ui_name = to_wide_null("Segoe UI");
-        let mdl2_name = to_wide_null("Segoe MDL2 Assets");
-        let mut fam_ui: *mut GpFontFamily = std::ptr::null_mut();
-        let mut fam_icon: *mut GpFontFamily = std::ptr::null_mut();
-        let _ = GdipCreateFontFamilyFromName(PCWSTR(ui_name.as_ptr()), std::ptr::null_mut(), &mut fam_ui);
-        let _ = GdipCreateFontFamilyFromName(PCWSTR(mdl2_name.as_ptr()), std::ptr::null_mut(), &mut fam_icon);
+        let fam_ui = ui_font_family();
+        let fam_icon = icon_font_family();
 
         let mut f_title: *mut GpFont = std::ptr::null_mut();
         let mut f_hint: *mut GpFont = std::ptr::null_mut();
-        let mut f_label: *mut GpFont = std::ptr::null_mut();
+        let mut f_label_reg: *mut GpFont = std::ptr::null_mut();
+        let mut f_label_bold: *mut GpFont = std::ptr::null_mut();
         let mut f_badge: *mut GpFont = std::ptr::null_mut();
         let mut f_glyph: *mut GpFont = std::ptr::null_mut();
         if !fam_ui.is_null() {
-            let _ = GdipCreateFont(fam_ui, 15.5 * s as f32, 1, UnitPixel, &mut f_title);
-            let _ = GdipCreateFont(fam_ui, 10.5 * s as f32, 0, UnitPixel, &mut f_hint);
-            let _ = GdipCreateFont(fam_ui, 11.5 * s as f32, 1, UnitPixel, &mut f_label);
-            let _ = GdipCreateFont(fam_ui, 9.5 * s as f32, 1, UnitPixel, &mut f_badge);
+            let _ = GdipCreateFont(fam_ui, 13.5 * s as f32, 1, UnitPixel, &mut f_title);
+            let _ = GdipCreateFont(fam_ui, 10.0 * s as f32, 0, UnitPixel, &mut f_hint);
+            let _ = GdipCreateFont(fam_ui, 11.0 * s as f32, 0, UnitPixel, &mut f_label_reg);
+            let _ = GdipCreateFont(fam_ui, 11.0 * s as f32, 1, UnitPixel, &mut f_label_bold);
+            let _ = GdipCreateFont(fam_ui, 9.0 * s as f32, 0, UnitPixel, &mut f_badge);
         }
         if !fam_icon.is_null() {
-            let _ = GdipCreateFont(fam_icon, 26.0 * s as f32, 0, UnitPixel, &mut f_glyph);
+            let _ = GdipCreateFont(fam_icon, 24.0 * s as f32, 0, UnitPixel, &mut f_glyph);
         }
 
         let mut sf_left: *mut GpStringFormat = std::ptr::null_mut();
@@ -675,34 +723,17 @@ fn render_snapshot(st: &LauncherSnapshot) {
         let _ = GdipSetStringFormatTrimming(sf_center, StringTrimmingEllipsisCharacter);
         let _ = GdipSetStringFormatFlags(sf_center, StringFormatFlagsNoWrap.0);
 
-        // Header dot + title + shortcut hint
-        let mut dot_b: *mut GpSolidFill = std::ptr::null_mut();
-        let _ = GdipCreateSolidFill(
-            argb(255, theme.radar_color.r, theme.radar_color.g, theme.radar_color.b),
-            &mut dot_b,
-        );
-        if !dot_b.is_null() {
-            let _ = GdipFillEllipse(
-                g,
-                dot_b as *mut GpBrush,
-                panel_x + (PAD_X * s) as f32,
-                panel_y + (22.0 * s) as f32,
-                (9.0 * s) as f32,
-                (9.0 * s) as f32,
-            );
-            let _ = GdipDeleteBrush(dot_b as *mut GpBrush);
-        }
-
+        // Minimalist header: title left + compact hint right
         if !f_title.is_null() {
-            let tw: Vec<u16> = "Miyo Launcher".encode_utf16().collect();
+            let tw: Vec<u16> = "Ứng dụng".encode_utf16().collect();
             let mut tb: *mut GpSolidFill = std::ptr::null_mut();
             let _ = GdipCreateSolidFill(argb(255, theme.title_text.r, theme.title_text.g, theme.title_text.b), &mut tb);
             if !tb.is_null() {
                 let rect = RectF {
-                    X: panel_x + ((PAD_X + 16.0) * s) as f32,
-                    Y: panel_y + (12.0 * s) as f32,
-                    Width: (200.0 * s) as f32,
-                    Height: (28.0 * s) as f32,
+                    X: panel_x + (PAD_X * s) as f32,
+                    Y: panel_y + (11.0 * s) as f32,
+                    Width: (160.0 * s) as f32,
+                    Height: (24.0 * s) as f32,
                 };
                 let _ = GdipDrawString(g, PCWSTR(tw.as_ptr()), tw.len() as i32, f_title, &rect, sf_left, tb as *mut GpBrush);
                 let _ = GdipDeleteBrush(tb as *mut GpBrush);
@@ -710,26 +741,26 @@ fn render_snapshot(st: &LauncherSnapshot) {
         }
 
         if !f_hint.is_null() {
-            let hw: Vec<u16> = "Ctrl + Alt×2  •  Phím 1–9  •  Esc đóng".encode_utf16().collect();
+            let hw: Vec<u16> = "1–9  •  Esc".encode_utf16().collect();
             let mut hb: *mut GpSolidFill = std::ptr::null_mut();
-            let _ = GdipCreateSolidFill(argb(200, theme.sub_text.r, theme.sub_text.g, theme.sub_text.b), &mut hb);
+            let _ = GdipCreateSolidFill(argb(145, theme.sub_text.r, theme.sub_text.g, theme.sub_text.b), &mut hb);
             if !hb.is_null() {
                 let rect = RectF {
-                    X: panel_x + (200.0 * s) as f32,
-                    Y: panel_y + (13.0 * s) as f32,
-                    Width: panel_w - ((200.0 + PAD_X) * s) as f32,
-                    Height: (26.0 * s) as f32,
+                    X: panel_x + (160.0 * s) as f32,
+                    Y: panel_y + (12.0 * s) as f32,
+                    Width: panel_w - ((160.0 + PAD_X) * s) as f32,
+                    Height: (22.0 * s) as f32,
                 };
                 let _ = GdipDrawString(g, PCWSTR(hw.as_ptr()), hw.len() as i32, f_hint, &rect, sf_right, hb as *mut GpBrush);
                 let _ = GdipDeleteBrush(hb as *mut GpBrush);
             }
         }
 
-        // Header divider
+        // Hairline header divider
         let mut div_pen: *mut GpPen = std::ptr::null_mut();
         let _ = GdipCreatePen1(
             argb(
-                if theme.is_light { 45 } else { 38 },
+                24,
                 theme.default_stroke.1.r,
                 theme.default_stroke.1.g,
                 theme.default_stroke.1.b,
@@ -743,21 +774,21 @@ fn render_snapshot(st: &LauncherSnapshot) {
                 g,
                 div_pen,
                 panel_x + (PAD_X * s) as f32,
-                panel_y + (49.0 * s) as f32,
+                panel_y + (43.0 * s) as f32,
                 panel_x + panel_w - (PAD_X * s) as f32,
-                panel_y + (49.0 * s) as f32,
+                panel_y + (43.0 * s) as f32,
             );
             let _ = GdipDeletePen(div_pen);
         }
 
-        // App grid cards
+        // App grid tiles (borderless when idle, subtle pill + hairline accent on hover)
         for (i, app) in st.apps.iter().enumerate() {
             let col = i % cols;
             let row = i / cols;
             let is_hov = i as i32 == st.hovered_idx;
             let card_x = panel_x + ((PAD_X + col as f64 * (CARD_W + GAP)) * s) as f32;
             let card_y = panel_y + ((PAD_TOP + row as f64 * (CARD_H + GAP)) * s) as f32
-                - if is_hov { (2.5 * s) as f32 } else { 0.0 };
+                - if is_hov { (2.0 * s) as f32 } else { 0.0 };
             let cw = (CARD_W * s) as f32;
             let ch = (CARD_H * s) as f32;
 
@@ -767,63 +798,39 @@ fn render_snapshot(st: &LauncherSnapshot) {
                 theme.accents[i % 4]
             };
 
-            let mut cpath: *mut GpPath = std::ptr::null_mut();
-            let _ = GdipCreatePath(FillModeWinding, &mut cpath);
-            if !cpath.is_null() {
-                add_round_rect(cpath, card_x, card_y, cw, ch, 13.0 * s as f32);
+            if is_hov {
+                let mut cpath: *mut GpPath = std::ptr::null_mut();
+                let _ = GdipCreatePath(FillModeWinding, &mut cpath);
+                if !cpath.is_null() {
+                    add_round_rect(cpath, card_x, card_y, cw, ch, 12.0 * s as f32);
 
-                if is_hov {
-                    let mut glow: *mut GpPen = std::ptr::null_mut();
-                    let _ = GdipCreatePen1(argb(72, accent.r, accent.g, accent.b), 4.5 * s as f32, UnitPixel, &mut glow);
-                    if !glow.is_null() {
-                        let _ = GdipDrawPath(g, glow, cpath);
-                        let _ = GdipDeletePen(glow);
-                    }
-                }
-
-                let fill_argb = if is_hov {
-                    if theme.is_light {
-                        argb(245, accent.r / 8 + 220, accent.g / 8 + 224, accent.b / 8 + 230)
+                    let fill_argb = if theme.is_light {
+                        argb(235, 232, 238, 248)
                     } else {
                         let (_, sbg) = theme.slice_bg;
                         argb(
-                            245,
-                            (sbg.r as u16 + (accent.r as u16) / 5).min(255) as u8,
-                            (sbg.g as u16 + (accent.g as u16) / 5).min(255) as u8,
-                            (sbg.b as u16 + (accent.b as u16) / 5).min(255) as u8,
+                            235,
+                            (sbg.r as u16 + (accent.r as u16) / 7).min(255) as u8,
+                            (sbg.g as u16 + (accent.g as u16) / 7).min(255) as u8,
+                            (sbg.b as u16 + (accent.b as u16) / 7).min(255) as u8,
                         )
+                    };
+
+                    let mut cf: *mut GpSolidFill = std::ptr::null_mut();
+                    let _ = GdipCreateSolidFill(fill_argb, &mut cf);
+                    if !cf.is_null() {
+                        let _ = GdipFillPath(g, cf as *mut GpBrush, cpath);
+                        let _ = GdipDeleteBrush(cf as *mut GpBrush);
                     }
-                } else if theme.is_light {
-                    argb(220, 0xEE, 0xF2, 0xF7)
-                } else {
-                    let (_, sbg) = theme.slice_bg;
-                    argb(215, sbg.r, sbg.g, sbg.b)
-                };
 
-                let mut cf: *mut GpSolidFill = std::ptr::null_mut();
-                let _ = GdipCreateSolidFill(fill_argb, &mut cf);
-                if !cf.is_null() {
-                    let _ = GdipFillPath(g, cf as *mut GpBrush, cpath);
-                    let _ = GdipDeleteBrush(cf as *mut GpBrush);
+                    let mut cb: *mut GpPen = std::ptr::null_mut();
+                    let _ = GdipCreatePen1(argb(185, accent.r, accent.g, accent.b), 1.2 * s as f32, UnitPixel, &mut cb);
+                    if !cb.is_null() {
+                        let _ = GdipDrawPath(g, cb, cpath);
+                        let _ = GdipDeletePen(cb);
+                    }
+                    let _ = GdipDeletePath(cpath);
                 }
-
-                let border_argb = if is_hov {
-                    argb(245, accent.r, accent.g, accent.b)
-                } else {
-                    argb(
-                        if theme.is_light { 50 } else { 42 },
-                        theme.default_stroke.1.r,
-                        theme.default_stroke.1.g,
-                        theme.default_stroke.1.b,
-                    )
-                };
-                let mut cb: *mut GpPen = std::ptr::null_mut();
-                let _ = GdipCreatePen1(border_argb, (if is_hov { 1.8 } else { 1.0 }) * s as f32, UnitPixel, &mut cb);
-                if !cb.is_null() {
-                    let _ = GdipDrawPath(g, cb, cpath);
-                    let _ = GdipDeletePen(cb);
-                }
-                let _ = GdipDeletePath(cpath);
             }
 
             // Shortcut badge (1..9, 0 for #10)
@@ -831,18 +838,18 @@ fn render_snapshot(st: &LauncherSnapshot) {
                 let badge = if i == 9 { "0".to_string() } else { format!("{}", i + 1) };
                 let bw: Vec<u16> = badge.encode_utf16().collect();
                 let b_color = if is_hov {
-                    argb(255, accent.r, accent.g, accent.b)
+                    argb(220, accent.r, accent.g, accent.b)
                 } else {
-                    argb(140, theme.sub_text.r, theme.sub_text.g, theme.sub_text.b)
+                    argb(75, theme.sub_text.r, theme.sub_text.g, theme.sub_text.b)
                 };
                 let mut bb: *mut GpSolidFill = std::ptr::null_mut();
                 let _ = GdipCreateSolidFill(b_color, &mut bb);
                 if !bb.is_null() {
                     let br = RectF {
-                        X: card_x + cw - (22.0 * s) as f32,
+                        X: card_x + cw - (20.0 * s) as f32,
                         Y: card_y + (6.0 * s) as f32,
-                        Width: (16.0 * s) as f32,
-                        Height: (16.0 * s) as f32,
+                        Width: (14.0 * s) as f32,
+                        Height: (14.0 * s) as f32,
                     };
                     let _ = GdipDrawString(g, PCWSTR(bw.as_ptr()), bw.len() as i32, f_badge, &br, sf_center, bb as *mut GpBrush);
                     let _ = GdipDeleteBrush(bb as *mut GpBrush);
@@ -850,9 +857,9 @@ fn render_snapshot(st: &LauncherSnapshot) {
             }
 
             // Real extracted icon or fallback MDL2 glyph
-            let icon_size = (40.0 * s).round() as i32;
+            let icon_size = (36.0 * s).round() as i32;
             let icon_x = (card_x + (cw - icon_size as f32) / 2.0).round() as i32;
-            let icon_y = (card_y + (18.0 * s) as f32).round() as i32;
+            let icon_y = (card_y + (15.0 * s) as f32).round() as i32;
             let icon_ptr = st.icon_ptrs.get(i).copied().unwrap_or(0);
             if icon_ptr != 0 {
                 let _ = GdipSetInterpolationMode(g, InterpolationModeHighQualityBicubic);
@@ -879,18 +886,22 @@ fn render_snapshot(st: &LauncherSnapshot) {
             }
 
             // App label
-            if !f_label.is_null() {
+            let f_lbl = if is_hov { f_label_bold } else { f_label_reg };
+            if !f_lbl.is_null() {
                 let lw: Vec<u16> = app.name.encode_utf16().collect();
                 let mut lb: *mut GpSolidFill = std::ptr::null_mut();
-                let _ = GdipCreateSolidFill(argb(255, theme.title_text.r, theme.title_text.g, theme.title_text.b), &mut lb);
+                let _ = GdipCreateSolidFill(
+                    argb(if is_hov { 255 } else { 220 }, theme.title_text.r, theme.title_text.g, theme.title_text.b),
+                    &mut lb,
+                );
                 if !lb.is_null() {
                     let lr = RectF {
-                        X: card_x + (6.0 * s) as f32,
-                        Y: card_y + (66.0 * s) as f32,
-                        Width: cw - (12.0 * s) as f32,
-                        Height: (22.0 * s) as f32,
+                        X: card_x + (5.0 * s) as f32,
+                        Y: card_y + (58.0 * s) as f32,
+                        Width: cw - (10.0 * s) as f32,
+                        Height: (20.0 * s) as f32,
                     };
-                    let _ = GdipDrawString(g, PCWSTR(lw.as_ptr()), lw.len() as i32, f_label, &lr, sf_center, lb as *mut GpBrush);
+                    let _ = GdipDrawString(g, PCWSTR(lw.as_ptr()), lw.len() as i32, f_lbl, &lr, sf_center, lb as *mut GpBrush);
                     let _ = GdipDeleteBrush(lb as *mut GpBrush);
                 }
             }
@@ -911,8 +922,11 @@ fn render_snapshot(st: &LauncherSnapshot) {
         if !f_hint.is_null() {
             let _ = GdipDeleteFont(f_hint);
         }
-        if !f_label.is_null() {
-            let _ = GdipDeleteFont(f_label);
+        if !f_label_reg.is_null() {
+            let _ = GdipDeleteFont(f_label_reg);
+        }
+        if !f_label_bold.is_null() {
+            let _ = GdipDeleteFont(f_label_bold);
         }
         if !f_badge.is_null() {
             let _ = GdipDeleteFont(f_badge);
@@ -920,16 +934,9 @@ fn render_snapshot(st: &LauncherSnapshot) {
         if !f_glyph.is_null() {
             let _ = GdipDeleteFont(f_glyph);
         }
-        if !fam_ui.is_null() {
-            let _ = GdipDeleteFontFamily(fam_ui);
-        }
-        if !fam_icon.is_null() {
-            let _ = GdipDeleteFontFamily(fam_icon);
-        }
 
         apply_layered_gdip_bitmap(hwnd, bmp, st.left, st.top, st.width, st.height, master_alpha);
         let _ = GdipDeleteGraphics(g);
-        let _ = GdipDisposeImage(bmp as *mut _);
     }
 }
 

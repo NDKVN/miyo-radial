@@ -1,61 +1,18 @@
-﻿$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = 'Stop'
 
-$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-$fw  = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+$mingwBin = 'C:\Program Files\CodeBlocks\MinGW\bin'
+$env:PATH = "$cargoBin;$mingwBin;$env:PATH"
 
-if (-not (Test-Path $csc)) {
-    Write-Error "Không tìm thấy csc.exe tại $csc"
-    exit 1
-}
+$manifest = Join-Path $PSScriptRoot 'rust\Cargo.toml'
+$targetExe = Join-Path $PSScriptRoot 'rust\target\release\miyo-radial.exe'
+$outExe = Join-Path $PSScriptRoot 'MiyoRadial.exe'
 
-$refs = @(
-    "$fw\WPF\WindowsBase.dll",
-    "$fw\WPF\UIAutomationClient.dll",
-    "$fw\WPF\UIAutomationTypes.dll",
-    "$fw\System.Windows.Forms.dll",
-    "$fw\System.Drawing.dll",
-    "$fw\System.IO.Compression.dll",
-    "$fw\System.IO.Compression.FileSystem.dll",
-    "$fw\System.Web.Extensions.dll",
-    "$fw\Microsoft.CSharp.dll"
-)
-
-$sources = @(
-    "$PSScriptRoot\src\NativeMethods.cs",
-    "$PSScriptRoot\src\SoundFx.cs",
-    "$PSScriptRoot\src\Config.cs",
-    "$PSScriptRoot\src\ExplorerFileResolver.cs",
-    "$PSScriptRoot\src\InputHookManager.cs",
-    "$PSScriptRoot\src\RadialMenuWindow.cs",
-    "$PSScriptRoot\src\FileActions.cs",
-    "$PSScriptRoot\src\FnTesterWindow.cs",
-    "$PSScriptRoot\src\Program.cs"
-)
-
-$outExe = "$PSScriptRoot\MiyoRadial.exe"
-
-$args = @(
-    "/nologo",
-    "/target:winexe",
-    "/platform:x64",
-    "/optimize+",
-    "/codepage:65001",
-    "/out:$outExe"
-)
-
-foreach ($r in $refs) {
-    $args += "/reference:$r"
-}
-foreach ($s in $sources) {
-    $args += $s
-}
-
-Write-Host "Đang biên dịch MiyoRadial.exe (Zero-WPF Ultra-Light)..."
-& $csc @args
-
+cargo build --release --manifest-path $manifest
 if ($LASTEXITCODE -ne 0) {
-    Write-Error "Biên dịch thất bại (exit code $LASTEXITCODE)"
     exit $LASTEXITCODE
 }
 
-Write-Host "Biên dịch thành công: $outExe"
+Copy-Item $targetExe $outExe -Force
+$sizeKb = [Math]::Round((Get-Item $outExe).Length / 1KB, 1)
+Write-Host "Built $outExe ($sizeKb KB)"

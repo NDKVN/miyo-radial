@@ -1,5 +1,6 @@
 use crate::actions::to_wide_null;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -28,7 +29,66 @@ pub const WM_APP_SHOW_TOAST: u32 = WM_APP + 125;
 
 static TOAST_HWND: AtomicIsize = AtomicIsize::new(0);
 static CONTROLLER_HWND: AtomicIsize = AtomicIsize::new(0);
+static TOAST_LIGHT_THEME: AtomicBool = AtomicBool::new(false);
 const TOAST_TIMER_ID: usize = 77;
+
+thread_local! {
+    static GDIP_FONTS: RefCell<(*mut GpFontFamily, *mut GpFontFamily)> =
+        const { RefCell::new((std::ptr::null_mut(), std::ptr::null_mut())) };
+}
+
+pub fn set_light_theme(is_light: bool) {
+    TOAST_LIGHT_THEME.store(is_light, Ordering::Relaxed);
+}
+
+pub unsafe fn ui_font_family() -> *mut GpFontFamily {
+    let cached = GDIP_FONTS.with(|cell| cell.borrow().0);
+    if !cached.is_null() {
+        return cached;
+    }
+    let name = to_wide_null("Segoe UI");
+    let mut fam: *mut GpFontFamily = std::ptr::null_mut();
+    let _ = GdipCreateFontFamilyFromName(PCWSTR(name.as_ptr()), std::ptr::null_mut(), &mut fam);
+    if !fam.is_null() {
+        GDIP_FONTS.with(|cell| {
+            cell.borrow_mut().0 = fam;
+        });
+    }
+    fam
+}
+
+pub unsafe fn icon_font_family() -> *mut GpFontFamily {
+    let cached = GDIP_FONTS.with(|cell| cell.borrow().1);
+    if !cached.is_null() {
+        return cached;
+    }
+    let name = to_wide_null("Segoe MDL2 Assets");
+    let mut fam: *mut GpFontFamily = std::ptr::null_mut();
+    let _ = GdipCreateFontFamilyFromName(PCWSTR(name.as_ptr()), std::ptr::null_mut(), &mut fam);
+    if !fam.is_null() {
+        GDIP_FONTS.with(|cell| {
+            cell.borrow_mut().1 = fam;
+        });
+    }
+    fam
+}
+
+pub fn cleanup_gdip_cache() {
+    GDIP_FONTS.with(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            unsafe {
+                if !g.0.is_null() {
+                    let _ = GdipDeleteFontFamily(g.0);
+                    g.0 = std::ptr::null_mut();
+                }
+                if !g.1.is_null() {
+                    let _ = GdipDeleteFontFamily(g.1);
+                    g.1 = std::ptr::null_mut();
+                }
+            }
+        }
+    });
+}
 
 #[inline]
 pub fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
@@ -180,16 +240,15 @@ unsafe fn render_toast(hwnd: HWND, msg: &str) {
     let _ = GetMonitorInfoW(hmon, &mut mi);
     let scale = get_dpi_scale_at(mi.rcWork.right - 10, mi.rcWork.bottom - 10) as f32;
 
-    let max_w = (380.0 * scale).round();
-    let pad_x = (15.0 * scale).round();
-    let pad_y = (10.0 * scale).round();
+    let max_w = (360.0 * scale).round();
+    let pad_x = (14.0 * scale).round();
+    let pad_y = (9.0 * scale).round();
+    let is_light = TOAST_LIGHT_THEME.load(Ordering::Relaxed);
 
-    let font_name = to_wide_null("Segoe UI");
-    let mut family: *mut GpFontFamily = std::ptr::null_mut();
-    let _ = GdipCreateFontFamilyFromName(PCWSTR(font_name.as_ptr()), std::ptr::null_mut(), &mut family);
+    let family = ui_font_family();
     let mut font: *mut GpFont = std::ptr::null_mut();
     if !family.is_null() {
-        let _ = GdipCreateFont(family, 12.5 * scale, 0, UnitPixel, &mut font);
+        let _ = GdipCreateFont(family, 12.0 * scale, 0, UnitPixel, &mut font);
     }
     let mut sf: *mut GpStringFormat = std::ptr::null_mut();
     let _ = GdipCreateStringFormat(0, 0, &mut sf);
@@ -243,7 +302,7 @@ unsafe fn render_toast(hwnd: HWND, msg: &str) {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
 
-            let rad = 10.0 * scale;
+            let rad = 11.0 * scale;
             let d = rad * 2.0;
             let mut path: *mut GpPath = std::ptr::null_mut();
             let _ = GdipCreatePath(FillModeWinding, &mut path);
@@ -256,15 +315,25 @@ unsafe fn render_toast(hwnd: HWND, msg: &str) {
                 let _ = GdipAddPathArc(path, 1.0, 1.0 + h_f - d, d, d, 90.0, 90.0);
                 let _ = GdipClosePathFigure(path);
 
+                let bg_argb = if is_light {
+                    argb(0xF5, 0xFF, 0xFF, 0xFF)
+                } else {
+                    argb(0xEA, 0x1A, 0x1D, 0x24)
+                };
                 let mut bg: *mut GpSolidFill = std::ptr::null_mut();
-                let _ = GdipCreateSolidFill(argb(0xEC, 0x16, 0x1A, 0x24), &mut bg);
+                let _ = GdipCreateSolidFill(bg_argb, &mut bg);
                 if !bg.is_null() {
                     let _ = GdipFillPath(g, bg as *mut GpBrush, path);
                     let _ = GdipDeleteBrush(bg as *mut GpBrush);
                 }
 
+                let border_argb = if is_light {
+                    argb(0x24, 0x0F, 0x17, 0x2A)
+                } else {
+                    argb(0x26, 255, 255, 255)
+                };
                 let mut pen: *mut GpPen = std::ptr::null_mut();
-                let _ = GdipCreatePen1(argb(0x60, 0x38, 0xBD, 0xF8), 1.2 * scale, UnitPixel, &mut pen);
+                let _ = GdipCreatePen1(border_argb, 1.0 * scale, UnitPixel, &mut pen);
                 if !pen.is_null() {
                     let _ = GdipDrawPath(g, pen, path);
                     let _ = GdipDeletePen(pen);
@@ -273,8 +342,13 @@ unsafe fn render_toast(hwnd: HWND, msg: &str) {
             }
 
             if !font.is_null() {
+                let text_argb = if is_light {
+                    argb(255, 0x0F, 0x17, 0x2A)
+                } else {
+                    argb(255, 0xF8, 0xFA, 0xFC)
+                };
                 let mut tb: *mut GpSolidFill = std::ptr::null_mut();
-                let _ = GdipCreateSolidFill(argb(255, 255, 255, 255), &mut tb);
+                let _ = GdipCreateSolidFill(text_argb, &mut tb);
                 if !tb.is_null() {
                     let rect = RectF {
                         X: pad_x,
@@ -306,9 +380,6 @@ unsafe fn render_toast(hwnd: HWND, msg: &str) {
     }
     if !font.is_null() {
         let _ = GdipDeleteFont(font);
-    }
-    if !family.is_null() {
-        let _ = GdipDeleteFontFamily(family);
     }
 }
 

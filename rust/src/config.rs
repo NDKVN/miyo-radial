@@ -18,7 +18,7 @@ pub struct SliceConfig {
     pub icon: String,
     #[serde(default)]
     pub action: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub command: String,
     #[serde(default)]
     pub accent_color: String,
@@ -31,9 +31,9 @@ pub struct LauncherApp {
     pub name: String,
     #[serde(default)]
     pub path: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub args: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub icon_path: String,
     #[serde(default)]
     pub fallback_glyph: String,
@@ -46,13 +46,13 @@ pub struct LauncherApp {
 pub struct AppConfig {
     #[serde(default = "default_trigger")]
     pub trigger_mode: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub fn_vk_code: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub fn_scan_code: u32,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub fn_detected: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub first_run_done: bool,
     #[serde(default)]
     pub auto_start_configured: bool,
@@ -82,6 +82,37 @@ fn default_theme() -> String {
 
 fn default_true() -> bool {
     true
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+impl AppConfig {
+    pub fn active_launcher_apps(&self) -> Vec<LauncherApp> {
+        self.launcher_apps
+            .iter()
+            .filter(|app| {
+                let p = app.path.trim();
+                if p.is_empty() {
+                    return false;
+                }
+                if p.contains('\\') || p.contains('/') {
+                    return Path::new(p).exists();
+                }
+                true
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 impl Default for AppConfig {
@@ -416,6 +447,11 @@ pub fn load_config() -> AppConfig {
                     }
                     if cfg.launcher_apps.is_empty() {
                         cfg.launcher_apps = default_launcher_apps();
+                    }
+                    if cfg.trigger_mode != "FnLeftClick" && cfg.fn_vk_code == 9 {
+                        cfg.fn_vk_code = 0;
+                        cfg.fn_scan_code = 0;
+                        cfg.fn_detected = false;
                     }
                     cfg
                 }

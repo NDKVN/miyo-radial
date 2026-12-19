@@ -1,21 +1,104 @@
-﻿{
+{
   "TriggerMode": "AltLeftClick",
-  "FnVkCode": 0,
-  "FnScanCode": 0,
-  "FnDetected": false,
-  "FirstRunDone": true,
   "AutoStartConfigured": true,
   "ShowToasts": true,
   "Theme": "CyberNeon",
   "EnableSounds": true,
   "SmartContextSlice": true,
+  "EnableLauncher": true,
+  "LauncherApps": [
+    {
+      "Name": "VS Code",
+      "Path": "C:\\Users\\buixu\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+      "IconPath": "C:\\Users\\buixu\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#38BDF8"
+    },
+    {
+      "Name": "Antigravity",
+      "Path": "C:\\Users\\buixu\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe",
+      "IconPath": "C:\\Users\\buixu\\AppData\\Local\\Programs\\Antigravity\\Antigravity.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#A78BFA"
+    },
+    {
+      "Name": "Chrome",
+      "Path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "IconPath": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#FBBF24"
+    },
+    {
+      "Name": "Edge",
+      "Path": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "IconPath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#60A5FA"
+    },
+    {
+      "Name": "Terminal",
+      "Path": "C:\\Users\\buixu\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe",
+      "IconPath": "C:\\Users\\buixu\\AppData\\Local\\Microsoft\\WindowsApps\\wt.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#94A3B8"
+    },
+    {
+      "Name": "Explorer",
+      "Path": "C:\\Windows\\explorer.exe",
+      "IconPath": "C:\\Windows\\explorer.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#F59E0B"
+    },
+    {
+      "Name": "Zalo",
+      "Path": "C:\\Users\\buixu\\AppData\\Local\\Programs\\Zalo\\Zalo.exe",
+      "IconPath": "C:\\Users\\buixu\\AppData\\Local\\Programs\\Zalo\\Zalo.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#3B82F6"
+    },
+    {
+      "Name": "Discord",
+      "Path": "C:\\Users\\buixu\\AppData\\Local\\Discord\\Update.exe",
+      "Args": "--processStart Discord.exe",
+      "IconPath": "C:\\Users\\buixu\\AppData\\Local\\Discord\\app-1.0.9273\\Discord.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#818CF8"
+    },
+    {
+      "Name": "Telegram",
+      "Path": "C:\\Users\\buixu\\AppData\\Roaming\\Telegram Desktop\\Telegram.exe",
+      "IconPath": "C:\\Users\\buixu\\AppData\\Roaming\\Telegram Desktop\\Telegram.exe",
+      "FallbackGlyph": "",
+      "AccentColor": "#38BDF8"
+    },
+    {
+      "Name": "Word",
+      "Path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+      "IconPath": "C:\\Program Files\\Microsoft Office\\root\\Office16\\WINWORD.EXE",
+      "FallbackGlyph": "",
+      "AccentColor": "#2563EB"
+    },
+    {
+      "Name": "Excel",
+      "Path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE",
+      "IconPath": "C:\\Program Files\\Microsoft Office\\root\\Office16\\EXCEL.EXE",
+      "FallbackGlyph": "",
+      "AccentColor": "#10B981"
+    },
+    {
+      "Name": "PowerPoint",
+      "Path": "C:\\Program Files\\Microsoft Office\\root\\Office16\\POWERPNT.EXE",
+      "IconPath": "C:\\Program Files\\Microsoft Office\\root\\Office16\\POWERPNT.EXE",
+      "FallbackGlyph": "",
+      "AccentColor": "#F97316"
+    }
+  ],
   "Slices": [
     {
       "Direction": "Top",
       "Label": "Copy Path",
       "Icon": "",
       "Action": "copy_path",
-      "Command": "",
       "AccentColor": "#38BDF8"
     },
     {
@@ -23,7 +106,6 @@
       "Label": "PDF → Word",
       "Icon": "",
       "Action": "pdf_to_word",
-      "Command": "",
       "AccentColor": "#60A5FA"
     },
     {
@@ -31,7 +113,6 @@
       "Label": "Nén ZIP",
       "Icon": "",
       "Action": "compress_zip",
-      "Command": "",
       "AccentColor": "#34D399"
     },
     {
@@ -39,7 +120,6 @@
       "Label": "Thuộc tính",
       "Icon": "",
       "Action": "properties",
-      "Command": "",
       "AccentColor": "#FBBF24"
     }
   ]

@@ -1,6 +1,6 @@
-# Miyo Radial Menu (`MiyoRadialRs.exe`)
+# Miyo Radial (`MiyoRadial.exe`)
 
-Tiện ích mở rộng siêu nhẹ cho Windows File Explorer & Desktop viết bằng **Rust native** (`~3.8 MB` Private RAM, `~0%` CPU khi nghỉ, ~`0.7 MB` file thực thi độc lập không cần .NET).
+Tiện ích mở rộng siêu nhẹ cho Windows File Explorer & Desktop viết bằng **Rust native** (`~3.8 MB` Private RAM, `~0%` CPU khi nghỉ, file thực thi độc lập không cần .NET).
 
 ## Tính năng chính
 
@@ -28,15 +28,14 @@ Hỗ trợ cả File Explorer (Windows 11 nhiều tab) và Desktop (kể cả **
 - Có thể tùy chỉnh danh sách app trực tiếp trong `LauncherApps` của `config.json`.
 
 ### 3. Cá nhân hóa & Độ ổn định
-- **4 Giao diện (Theme)**: `Cyber Neon`, `Sakura Glow`, `Matrix Hacker`, `Frosted Light` (áp dụng cho cả Radial Menu và Launcher).
+- **4 Giao diện (Theme)**: `Midnight Slate`, `Frosted Light`, `Soft Sakura`, `Deep Emerald` (áp dụng cho cả Radial Menu, Launcher và Toast).
 - **Âm thanh hiệu ứng** tổng hợp ngay trong RAM (bật/tắt từ khay hệ thống).
-- Tự phục hồi hook sau Sleep (`WM_POWERBROADCAST`), tự khôi phục icon khay hệ thống nếu Explorer restart (`TaskbarCreated`), chống re-entrancy `RefCell`, và timeout subprocess 180 giây.
+- Tự phục hồi hook sau Sleep (`WM_POWERBROADCAST`), tự khôi phục icon khay hệ thống nếu Explorer restart (`TaskbarCreated`), chống re-entrancy `RefCell`, cache GDI+ backbuffer/font, và timeout subprocess 180 giây.
 
 ## Build bản Rust
 
 ```powershell
-cargo build --release --manifest-path rust\Cargo.toml
-Copy-Item rust\target\release\miyo-radial.exe MiyoRadialRs.exe -Force
+.\build.ps1
 ```
 
-*(Bản C# cũ vẫn được giữ trong `src/` và `build.ps1` ở nhánh `main`.)*
+*(Bản C# cũ vẫn được lưu trữ trên nhánh `main`.)*
