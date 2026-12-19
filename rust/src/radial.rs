@@ -24,7 +24,9 @@ use windows::Win32::Graphics::GdiPlus::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_RIGHT, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowThreadProcessId, KillTimer,
     PostMessageW, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, CS_HREDRAW, CS_VREDRAW,
@@ -43,27 +45,27 @@ const BASE_HOVER_POP: f64 = 9.0;
 const ANIM_TIMER_ID: usize = 1;
 
 #[derive(Clone, Copy)]
-struct Rgb {
-    r: u8,
-    g: u8,
-    b: u8,
+pub struct Rgb {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
 }
 
 impl Rgb {
-    const fn new(r: u8, g: u8, b: u8) -> Self {
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b }
     }
 }
 
-struct ThemePalette {
-    slice_bg: (u8, Rgb),
-    center_bg: (u8, Rgb),
-    default_stroke: (u8, Rgb),
-    title_text: Rgb,
-    sub_text: Rgb,
-    radar_color: Rgb,
-    accents: [Rgb; 4],
-    is_light: bool,
+pub struct ThemePalette {
+    pub slice_bg: (u8, Rgb),
+    pub center_bg: (u8, Rgb),
+    pub default_stroke: (u8, Rgb),
+    pub title_text: Rgb,
+    pub sub_text: Rgb,
+    pub radar_color: Rgb,
+    pub accents: [Rgb; 4],
+    pub is_light: bool,
 }
 
 #[derive(Clone)]
@@ -74,6 +76,39 @@ struct SliceSlot {
     end_deg: f64,
     mid_deg: f64,
     accent: Rgb,
+}
+
+/// Owned snapshot rendered outside any RefCell borrow so Win32 callbacks
+/// triggered by UpdateLayeredWindow/ShowWindow/SetForegroundWindow can never panic.
+#[derive(Clone)]
+struct RenderSnapshot {
+    hwnd_raw: isize,
+    theme_name: String,
+    target_path: String,
+    file_badge: String,
+    target_is_pdf: bool,
+    slots: Vec<SliceSlot>,
+    hovered_idx: i32,
+    center_hovered: bool,
+    scale: f64,
+    left: i32,
+    top: i32,
+    open_progress: f32,
+    pop_progress: [f32; 4],
+    pointer_visible: bool,
+    pointer_angle_deg: f32,
+}
+
+struct PendingHide {
+    hwnd_raw: isize,
+    kill_timer: bool,
+    hide_window: bool,
+}
+
+struct PendingExec {
+    ctrl_raw: isize,
+    enable_sounds: bool,
+    hide: PendingHide,
 }
 
 struct RadialState {
@@ -99,6 +134,61 @@ struct RadialState {
     timer_running: bool,
     last_chosen_slice: Option<SliceConfig>,
     last_chosen_path: String,
+}
+
+impl RadialState {
+    fn snapshot(&self) -> RenderSnapshot {
+        RenderSnapshot {
+            hwnd_raw: self.hwnd.0 as isize,
+            theme_name: self.config.theme.clone(),
+            target_path: self.target_path.clone(),
+            file_badge: self.file_badge.clone(),
+            target_is_pdf: self.target_is_pdf,
+            slots: self.slots.clone(),
+            hovered_idx: self.hovered_idx,
+            center_hovered: self.center_hovered,
+            scale: self.scale,
+            left: self.left,
+            top: self.top,
+            open_progress: self.open_progress,
+            pop_progress: self.pop_progress,
+            pointer_visible: self.pointer_visible,
+            pointer_angle_deg: self.pointer_angle_deg,
+        }
+    }
+
+    fn prepare_hide(&mut self) -> PendingHide {
+        let kill_timer = self.timer_running;
+        self.timer_running = false;
+        let hide_window = self.visible;
+        self.visible = false;
+        self.hovered_idx = -1;
+        self.center_hovered = false;
+        self.pointer_visible = false;
+        PendingHide {
+            hwnd_raw: self.hwnd.0 as isize,
+            kill_timer,
+            hide_window,
+        }
+    }
+
+    fn prepare_exec_idx(&mut self, idx: usize) -> Option<PendingExec> {
+        if idx >= self.slots.len() {
+            return None;
+        }
+        let chosen = self.slots[idx].config.clone();
+        let path = self.target_path.clone();
+        let sounds = self.config.enable_sounds;
+        let ctrl_raw = self.controller_hwnd.0 as isize;
+        self.last_chosen_slice = Some(chosen);
+        self.last_chosen_path = path;
+        let hide = self.prepare_hide();
+        Some(PendingExec {
+            ctrl_raw,
+            enable_sounds: sounds,
+            hide,
+        })
+    }
 }
 
 thread_local! {
@@ -170,39 +260,72 @@ pub fn init_radial_window(controller_hwnd: HWND, cfg: &AppConfig) -> HWND {
 }
 
 pub fn update_config(cfg: &AppConfig) {
-    RADIAL_STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            st.config = cfg.clone();
-            rebuild_slots(st);
-            if st.visible {
-                render_and_present(st);
-            }
+    let snap = RADIAL_STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let st = guard.as_mut()?;
+        st.config = cfg.clone();
+        rebuild_slots(st);
+        if st.visible {
+            Some(st.snapshot())
+        } else {
+            None
         }
     });
+    if let Some(s) = snap {
+        render_snapshot(&s);
+    }
 }
 
 pub fn render_self_test_themes(cfg: &AppConfig) {
     let themes = ["CyberNeon", "SakuraGlow", "MatrixHacker", "FrostedLight"];
+    let mut snaps = Vec::with_capacity(themes.len());
     RADIAL_STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            for t in themes {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                for t in themes {
+                    st.config = cfg.clone();
+                    st.config.theme = t.to_string();
+                    rebuild_slots(st);
+                    snaps.push(st.snapshot());
+                }
                 st.config = cfg.clone();
-                st.config.theme = t.to_string();
                 rebuild_slots(st);
-                render_and_present(st);
             }
-            st.config = cfg.clone();
-            rebuild_slots(st);
         }
     });
+    for s in snaps {
+        render_snapshot(&s);
+    }
 }
 
 pub fn show_at(phys_x: i32, phys_y: i32, target_path: &str) {
-    RADIAL_STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
-        let Some(st) = guard.as_mut() else {
-            return;
-        };
+    let scale = get_dpi_scale_at(phys_x, phys_y);
+    let px_size = (BASE_SIZE * scale).round() as i32;
+    let mut left = phys_x - px_size / 2;
+    let mut top = phys_y - px_size / 2;
+
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: phys_x, y: phys_y }, MONITOR_DEFAULTTONEAREST);
+        if !hmon.0.is_null() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let min_x = mi.rcWork.left;
+                let min_y = mi.rcWork.top;
+                let max_x = mi.rcWork.right - px_size;
+                let max_y = mi.rcWork.bottom - px_size;
+                left = left.clamp(min_x, max_x.max(min_x));
+                top = top.clamp(min_y, max_y.max(min_y));
+            }
+        }
+    }
+
+    // Update state and release RefCell borrow BEFORE any Win32 call that may re-enter wndproc!
+    let prep = RADIAL_STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let st = guard.as_mut()?;
         st.target_path = target_path.to_string();
         st.target_is_pdf = Path::new(target_path)
             .extension()
@@ -216,82 +339,135 @@ pub fn show_at(phys_x: i32, phys_y: i32, target_path: &str) {
         st.pointer_visible = false;
         st.open_progress = 0.25;
         st.pop_progress = [0.0; 4];
+        st.scale = scale;
+        st.left = left;
+        st.top = top;
+        st.visible = true;
+        let need_timer = !st.timer_running;
+        st.timer_running = true;
 
         rebuild_slots(st);
-
-        st.scale = get_dpi_scale_at(phys_x, phys_y);
-        let px_size = (BASE_SIZE * st.scale).round() as i32;
-        let mut left = phys_x - px_size / 2;
-        let mut top = phys_y - px_size / 2;
-
-        unsafe {
-            let hmon = MonitorFromPoint(POINT { x: phys_x, y: phys_y }, MONITOR_DEFAULTTONEAREST);
-            if !hmon.0.is_null() {
-                let mut mi = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetMonitorInfoW(hmon, &mut mi).as_bool() {
-                    let min_x = mi.rcWork.left;
-                    let min_y = mi.rcWork.top;
-                    let max_x = mi.rcWork.right - px_size;
-                    let max_y = mi.rcWork.bottom - px_size;
-                    left = left.clamp(min_x, max_x.max(min_x));
-                    top = top.clamp(min_y, max_y.max(min_y));
-                }
-            }
-            st.left = left;
-            st.top = top;
-            let _ = SetWindowPos(st.hwnd, HWND_TOPMOST, left, top, px_size, px_size, SWP_NOACTIVATE);
-            st.visible = true;
-            hooks::set_menu_state(st.hwnd, true);
-            hooks::set_menu_bounds(
-                left + px_size / 2,
-                top + px_size / 2,
-                ((BASE_OUTER_R + 24.0) * st.scale).round() as i32,
-            );
-
-            render_and_present(st);
-            let _ = ShowWindow(st.hwnd, SW_SHOW);
-            force_foreground(st.hwnd);
-        }
-
-        sound::play_open(st.config.enable_sounds);
-        start_anim_if_needed(st);
+        Some((st.hwnd.0 as isize, st.config.enable_sounds, need_timer, st.snapshot()))
     });
+
+    let Some((hwnd_raw, enable_sounds, need_timer, snap)) = prep else {
+        return;
+    };
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+
+    hooks::set_menu_state(hwnd, true);
+    hooks::set_menu_bounds(
+        left + px_size / 2,
+        top + px_size / 2,
+        ((BASE_OUTER_R + 24.0) * scale).round() as i32,
+    );
+
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, left, top, px_size, px_size, SWP_NOACTIVATE);
+        render_snapshot(&snap);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        force_foreground(hwnd);
+    }
+
+    sound::play_open(enable_sounds);
+
+    if need_timer {
+        let still_visible = RADIAL_STATE.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| s.visible))
+                .unwrap_or(false)
+        });
+        unsafe {
+            if still_visible {
+                SetTimer(hwnd, ANIM_TIMER_ID, 16, None);
+            } else {
+                let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+                RADIAL_STATE.with(|cell| {
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            st.timer_running = false;
+                        }
+                    }
+                });
+            }
+        }
+    }
 }
 
 pub fn hide_menu() {
-    RADIAL_STATE.with(|cell| {
-        if let Some(st) = cell.borrow_mut().as_mut() {
-            hide_menu_inner(st);
-        }
+    let pending = RADIAL_STATE.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let st = guard.as_mut()?;
+        Some(st.prepare_hide())
     });
+    if let Some(p) = pending {
+        apply_hide(&p);
+    }
+}
+
+fn apply_hide(p: &PendingHide) {
+    let hwnd = HWND(p.hwnd_raw as *mut std::ffi::c_void);
+    hooks::set_menu_state(hwnd, false);
+    unsafe {
+        if p.kill_timer {
+            let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+        }
+        if p.hide_window {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+fn apply_exec(exec: &PendingExec) {
+    apply_hide(&exec.hide);
+    sound::play_select(exec.enable_sounds);
+    let ctrl = HWND(exec.ctrl_raw as *mut std::ffi::c_void);
+    unsafe {
+        let _ = PostMessageW(ctrl, WM_APP_EXECUTE_ACTION, WPARAM(0), LPARAM(0));
+    }
 }
 
 pub fn handle_external_release(phys_x: i32, phys_y: i32) {
-    RADIAL_STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
+    enum ReleaseOutcome {
+        None,
+        Hide(PendingHide),
+        Exec(PendingExec),
+    }
+
+    let outcome = RADIAL_STATE.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return ReleaseOutcome::None;
+        };
         let Some(st) = guard.as_mut() else {
-            return;
+            return ReleaseOutcome::None;
         };
         if !st.visible || st.shown_at.elapsed().as_millis() < 220 {
-            return;
+            return ReleaseOutcome::None;
         }
         let lx = phys_x - st.left;
         let ly = phys_y - st.top;
-        update_hover_from_point(st, lx, ly);
+        let _ = update_hover_state(st, lx, ly);
         if st.hovered_idx >= 0 && (st.hovered_idx as usize) < st.slots.len() {
-            execute_hovered_slice(st);
+            if let Some(exec) = st.prepare_exec_idx(st.hovered_idx as usize) {
+                return ReleaseOutcome::Exec(exec);
+            }
         } else if st.center_hovered {
-            hide_menu_inner(st);
+            return ReleaseOutcome::Hide(st.prepare_hide());
         }
+        ReleaseOutcome::None
     });
+
+    match outcome {
+        ReleaseOutcome::Exec(exec) => apply_exec(&exec),
+        ReleaseOutcome::Hide(hide) => apply_hide(&hide),
+        ReleaseOutcome::None => {}
+    }
 }
 
 pub fn take_pending_action() -> Option<(SliceConfig, String)> {
     RADIAL_STATE.with(|cell| {
-        let mut guard = cell.borrow_mut();
+        let mut guard = cell.try_borrow_mut().ok()?;
         let st = guard.as_mut()?;
         let slice = st.last_chosen_slice.take()?;
         let path = std::mem::take(&mut st.last_chosen_path);
@@ -299,35 +475,7 @@ pub fn take_pending_action() -> Option<(SliceConfig, String)> {
     })
 }
 
-fn hide_menu_inner(st: &mut RadialState) {
-    if st.timer_running {
-        unsafe {
-            let _ = KillTimer(st.hwnd, ANIM_TIMER_ID);
-        }
-        st.timer_running = false;
-    }
-    if st.visible {
-        unsafe {
-            let _ = ShowWindow(st.hwnd, SW_HIDE);
-        }
-        st.visible = false;
-    }
-    st.hovered_idx = -1;
-    st.center_hovered = false;
-    st.pointer_visible = false;
-    hooks::set_menu_state(st.hwnd, false);
-}
-
-fn start_anim_if_needed(st: &mut RadialState) {
-    if !st.timer_running {
-        unsafe {
-            SetTimer(st.hwnd, ANIM_TIMER_ID, 16, None);
-        }
-        st.timer_running = true;
-    }
-}
-
-unsafe fn force_foreground(hwnd: HWND) {
+pub unsafe fn force_foreground(hwnd: HWND) {
     let fg = GetForegroundWindow();
     let cur_tid = GetCurrentThreadId();
     let fg_tid = if !fg.0.is_null() {
@@ -343,25 +491,7 @@ unsafe fn force_foreground(hwnd: HWND) {
     }
 }
 
-fn execute_hovered_slice(st: &mut RadialState) {
-    let idx = st.hovered_idx;
-    if idx < 0 || (idx as usize) >= st.slots.len() {
-        return;
-    }
-    let chosen = st.slots[idx as usize].config.clone();
-    let path = st.target_path.clone();
-    let sounds = st.config.enable_sounds;
-    let ctrl = st.controller_hwnd;
-    st.last_chosen_slice = Some(chosen);
-    st.last_chosen_path = path;
-    hide_menu_inner(st);
-    sound::play_select(sounds);
-    unsafe {
-        let _ = PostMessageW(ctrl, WM_APP_EXECUTE_ACTION, WPARAM(0), LPARAM(0));
-    }
-}
-
-fn get_theme_palette(theme: &str) -> ThemePalette {
+pub fn get_theme_palette(theme: &str) -> ThemePalette {
     if theme.eq_ignore_ascii_case("SakuraGlow") {
         return ThemePalette {
             slice_bg: (236, Rgb::new(0x24, 0x16, 0x28)),
@@ -479,7 +609,7 @@ fn rebuild_slots(st: &mut RadialState) {
     }
 }
 
-fn parse_hex_color(hex: &str, fallback: Rgb) -> Rgb {
+pub fn parse_hex_color(hex: &str, fallback: Rgb) -> Rgb {
     let h = hex.trim().trim_start_matches('#');
     if h.len() == 6 {
         if let (Ok(r), Ok(g), Ok(b)) = (
@@ -538,7 +668,15 @@ fn normalize_angle_delta(mut delta: f32) -> f32 {
     delta
 }
 
-fn update_hover_from_point(st: &mut RadialState, local_x: i32, local_y: i32) {
+struct HoverUpdate {
+    play_hover: bool,
+    enable_sounds: bool,
+    start_timer: bool,
+    hwnd_raw: isize,
+    snap: Option<RenderSnapshot>,
+}
+
+fn update_hover_state(st: &mut RadialState, local_x: i32, local_y: i32) -> HoverUpdate {
     let s = st.scale;
     let cx = BASE_CENTER * s;
     let cy = BASE_CENTER * s;
@@ -568,20 +706,33 @@ fn update_hover_from_point(st: &mut RadialState, local_x: i32, local_y: i32) {
         }
     }
 
+    let mut res = HoverUpdate {
+        play_hover: false,
+        enable_sounds: st.config.enable_sounds,
+        start_timer: false,
+        hwnd_raw: st.hwnd.0 as isize,
+        snap: None,
+    };
+
     if new_hovered != st.hovered_idx {
-        if new_hovered >= 0 {
-            sound::play_hover(st.config.enable_sounds);
-        }
+        res.play_hover = new_hovered >= 0;
         st.hovered_idx = new_hovered;
         st.center_hovered = new_center;
-        start_anim_if_needed(st);
-        render_and_present(st);
+        if !st.timer_running {
+            st.timer_running = true;
+            res.start_timer = true;
+        }
+        res.snap = Some(st.snapshot());
     } else if new_center != st.center_hovered {
         st.center_hovered = new_center;
-        render_and_present(st);
+        res.snap = Some(st.snapshot());
     } else if st.pointer_visible && normalize_angle_delta(st.target_angle_deg - st.pointer_angle_deg).abs() > 1.0 {
-        start_anim_if_needed(st);
+        if !st.timer_running {
+            st.timer_running = true;
+            res.start_timer = true;
+        }
     }
+    res
 }
 
 unsafe fn build_wedge_path(cx: f64, cy: f64, r_in: f64, r_out: f64, start_deg: f64, end_deg: f64) -> *mut GpPath {
@@ -598,10 +749,14 @@ unsafe fn build_wedge_path(cx: f64, cy: f64, r_in: f64, r_out: f64, start_deg: f
     path
 }
 
-fn render_and_present(st: &RadialState) {
+fn render_snapshot(st: &RenderSnapshot) {
+    let hwnd = HWND(st.hwnd_raw as *mut std::ffi::c_void);
+    if hwnd.0.is_null() {
+        return;
+    }
     let s = st.scale;
     let px_size = (BASE_SIZE * s).round() as i32;
-    let theme = get_theme_palette(&st.config.theme);
+    let theme = get_theme_palette(&st.theme_name);
 
     let t = st.open_progress as f64;
     let spring = if t >= 1.0 {
@@ -941,15 +1096,27 @@ fn render_and_present(st: &RadialState) {
         let sub_str = if st.center_hovered {
             "✕ Đóng"
         } else if st.hovered_idx >= 0 && (st.hovered_idx as usize) < st.slots.len() {
-            let act = &st.slots[st.hovered_idx as usize].config.action;
-            if act.eq_ignore_ascii_case("pdf_to_word") {
-                if st.target_is_pdf {
-                    "Chuyển sang .docx"
-                } else {
-                    "Chỉ dùng cho .pdf"
+            let act = st.slots[st.hovered_idx as usize].config.action.as_str();
+            match act {
+                "pdf_to_word" => {
+                    if st.target_is_pdf {
+                        "Chuyển .docx"
+                    } else {
+                        "Chỉ dùng .pdf"
+                    }
                 }
-            } else {
-                "Click để chạy"
+                "copy_path" => "Copy đường dẫn",
+                "copy_filename" => "Copy tên file",
+                "compress_zip" => "Nén thành .zip",
+                "extract_zip" => "Giải nén tại đây",
+                "image_to_pdf" => "Xuất file .pdf",
+                "duplicate_file" => "Tạo bản sao",
+                "open_vscode" => "Mở bằng VS Code",
+                "open_terminal" => "Mở Terminal",
+                "open_default" => "Mở mặc định",
+                "reveal_folder" => "Mở thư mục",
+                "properties" => "Xem thuộc tính",
+                _ => "Click để chạy",
             }
         } else if !st.file_badge.is_empty() {
             &st.file_badge
@@ -1030,7 +1197,7 @@ fn render_and_present(st: &RadialState) {
             let _ = GdipDeleteFontFamily(fam_ui);
         }
 
-        apply_layered_gdip_bitmap(st.hwnd, bmp, st.left, st.top, px_size, px_size, master_alpha);
+        apply_layered_gdip_bitmap(hwnd, bmp, st.left, st.top, px_size, px_size, master_alpha);
         let _ = GdipDeleteGraphics(g);
         let _ = GdipDisposeImage(bmp as *mut _);
     }
@@ -1044,17 +1211,39 @@ unsafe extern "system" fn radial_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             }
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == VK_ESCAPE.0 {
+            let vk = wparam.0 as u16;
+            if vk == VK_ESCAPE.0 {
                 hide_menu();
+                return LRESULT(0);
+            }
+            let shortcut_idx = match vk {
+                x if x == b'1' as u16 || x == b'W' as u16 || x == VK_UP.0 => Some(0usize),
+                x if x == b'2' as u16 || x == b'D' as u16 || x == VK_RIGHT.0 => Some(1usize),
+                x if x == b'3' as u16 || x == b'S' as u16 || x == VK_DOWN.0 => Some(2usize),
+                x if x == b'4' as u16 || x == b'A' as u16 || x == VK_LEFT.0 => Some(3usize),
+                _ => None,
+            };
+            if let Some(idx) = shortcut_idx {
+                let exec = RADIAL_STATE.with(|cell| {
+                    let mut guard = cell.try_borrow_mut().ok()?;
+                    let st = guard.as_mut()?;
+                    if !st.visible {
+                        return None;
+                    }
+                    st.prepare_exec_idx(idx)
+                });
+                if let Some(e) = exec {
+                    apply_exec(&e);
+                }
                 return LRESULT(0);
             }
         }
         WM_ACTIVATE => {
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
                 let should_hide = RADIAL_STATE.with(|cell| {
-                    cell.borrow()
-                        .as_ref()
-                        .map(|st| st.shown_at.elapsed().as_millis() >= 300)
+                    cell.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|st| st.visible && st.shown_at.elapsed().as_millis() >= 300))
                         .unwrap_or(false)
                 });
                 if should_hide {
@@ -1066,26 +1255,55 @@ unsafe extern "system" fn radial_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
         WM_MOUSEMOVE => {
             let lx = (lparam.0 & 0xFFFF) as i16 as i32;
             let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            RADIAL_STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    update_hover_from_point(st, lx, ly);
+            let upd = RADIAL_STATE.with(|cell| {
+                let mut guard = cell.try_borrow_mut().ok()?;
+                let st = guard.as_mut()?;
+                if !st.visible {
+                    return None;
                 }
+                Some(update_hover_state(st, lx, ly))
             });
+            if let Some(u) = upd {
+                if u.play_hover {
+                    sound::play_hover(u.enable_sounds);
+                }
+                if u.start_timer {
+                    SetTimer(HWND(u.hwnd_raw as *mut std::ffi::c_void), ANIM_TIMER_ID, 16, None);
+                }
+                if let Some(s) = u.snap {
+                    render_snapshot(&s);
+                }
+            }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
             let lx = (lparam.0 & 0xFFFF) as i16 as i32;
             let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            RADIAL_STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    update_hover_from_point(st, lx, ly);
-                    if st.hovered_idx >= 0 && (st.hovered_idx as usize) < st.slots.len() {
-                        execute_hovered_slice(st);
-                    } else {
-                        hide_menu_inner(st);
+            enum ClickOutcome {
+                None,
+                Hide(PendingHide),
+                Exec(PendingExec),
+            }
+            let outcome = RADIAL_STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return ClickOutcome::None;
+                };
+                let Some(st) = guard.as_mut() else {
+                    return ClickOutcome::None;
+                };
+                let _ = update_hover_state(st, lx, ly);
+                if st.hovered_idx >= 0 && (st.hovered_idx as usize) < st.slots.len() {
+                    if let Some(exec) = st.prepare_exec_idx(st.hovered_idx as usize) {
+                        return ClickOutcome::Exec(exec);
                     }
                 }
+                ClickOutcome::Hide(st.prepare_hide())
             });
+            match outcome {
+                ClickOutcome::Exec(e) => apply_exec(&e),
+                ClickOutcome::Hide(h) => apply_hide(&h),
+                ClickOutcome::None => {}
+            }
             return LRESULT(0);
         }
         WM_RBUTTONUP => {
@@ -1093,47 +1311,62 @@ unsafe extern "system" fn radial_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
             return LRESULT(0);
         }
         WM_TIMER if wparam.0 == ANIM_TIMER_ID => {
-            RADIAL_STATE.with(|cell| {
-                if let Some(st) = cell.borrow_mut().as_mut() {
-                    if !st.visible {
-                        let _ = KillTimer(hwnd, ANIM_TIMER_ID);
-                        st.timer_running = false;
-                        return;
-                    }
-                    let mut dirty = false;
-                    if st.open_progress < 1.0 {
-                        st.open_progress = (st.open_progress + 0.14).min(1.0);
+            enum TimerOutcome {
+                None,
+                Kill,
+                Render(RenderSnapshot),
+            }
+            let outcome = RADIAL_STATE.with(|cell| {
+                let Ok(mut guard) = cell.try_borrow_mut() else {
+                    return TimerOutcome::None;
+                };
+                let Some(st) = guard.as_mut() else {
+                    return TimerOutcome::Kill;
+                };
+                if !st.visible {
+                    st.timer_running = false;
+                    return TimerOutcome::Kill;
+                }
+                let mut dirty = false;
+                if st.open_progress < 1.0 {
+                    st.open_progress = (st.open_progress + 0.14).min(1.0);
+                    dirty = true;
+                }
+                for i in 0..4 {
+                    let target = if i as i32 == st.hovered_idx { 1.0 } else { 0.0 };
+                    let diff = target - st.pop_progress[i];
+                    if diff.abs() > 0.015 {
+                        st.pop_progress[i] += diff * 0.34;
+                        dirty = true;
+                    } else if st.pop_progress[i] != target {
+                        st.pop_progress[i] = target;
                         dirty = true;
                     }
-                    for i in 0..4 {
-                        let target = if i as i32 == st.hovered_idx { 1.0 } else { 0.0 };
-                        let diff = target - st.pop_progress[i];
-                        if diff.abs() > 0.015 {
-                            st.pop_progress[i] += diff * 0.34;
-                            dirty = true;
-                        } else if st.pop_progress[i] != target {
-                            st.pop_progress[i] = target;
-                            dirty = true;
-                        }
-                    }
-                    if st.pointer_visible {
-                        let adiff = normalize_angle_delta(st.target_angle_deg - st.pointer_angle_deg);
-                        if adiff.abs() > 0.8 {
-                            st.pointer_angle_deg += adiff * 0.35;
-                            dirty = true;
-                        } else if st.pointer_angle_deg != st.target_angle_deg {
-                            st.pointer_angle_deg = st.target_angle_deg;
-                            dirty = true;
-                        }
-                    }
-                    if dirty {
-                        render_and_present(st);
-                    } else {
-                        let _ = KillTimer(hwnd, ANIM_TIMER_ID);
-                        st.timer_running = false;
+                }
+                if st.pointer_visible {
+                    let adiff = normalize_angle_delta(st.target_angle_deg - st.pointer_angle_deg);
+                    if adiff.abs() > 0.8 {
+                        st.pointer_angle_deg += adiff * 0.35;
+                        dirty = true;
+                    } else if st.pointer_angle_deg != st.target_angle_deg {
+                        st.pointer_angle_deg = st.target_angle_deg;
+                        dirty = true;
                     }
                 }
+                if dirty {
+                    TimerOutcome::Render(st.snapshot())
+                } else {
+                    st.timer_running = false;
+                    TimerOutcome::Kill
+                }
             });
+            match outcome {
+                TimerOutcome::Render(s) => render_snapshot(&s),
+                TimerOutcome::Kill => {
+                    let _ = KillTimer(hwnd, ANIM_TIMER_ID);
+                }
+                TimerOutcome::None => {}
+            }
             return LRESULT(0);
         }
         _ => {}

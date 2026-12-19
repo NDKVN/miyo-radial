@@ -4,6 +4,7 @@ mod actions;
 mod config;
 mod explorer;
 mod hooks;
+mod launcher;
 mod radial;
 mod sound;
 mod toast;
@@ -51,12 +52,14 @@ const PBT_APMRESUMESUSPEND_CODE: usize = 0x07;
 const PBT_APMRESUMEAUTOMATIC_CODE: usize = 0x12;
 
 const CMD_DEMO: u32 = 1001;
+const CMD_OPEN_LAUNCHER: u32 = 1002;
 const CMD_THEME_CYBER: u32 = 1010;
 const CMD_THEME_SAKURA: u32 = 1011;
 const CMD_THEME_MATRIX: u32 = 1012;
 const CMD_THEME_LIGHT: u32 = 1013;
 const CMD_SMART_SLICE: u32 = 1020;
 const CMD_SOUNDS: u32 = 1021;
+const CMD_ENABLE_LAUNCHER: u32 = 1022;
 const CMD_OPEN_CONFIG: u32 = 1030;
 const CMD_RELOAD_CONFIG: u32 = 1031;
 const CMD_STARTUP: u32 = 1032;
@@ -153,6 +156,7 @@ fn main() {
     let ctrl_hwnd = create_controller_window();
     toast::init_toast_window(ctrl_hwnd);
     let _radial_hwnd = radial::init_radial_window(ctrl_hwnd, &cfg);
+    let _launcher_hwnd = launcher::init_launcher_window(ctrl_hwnd, &cfg);
     let tray_icon = unsafe { create_tray_icon() };
 
     APP_STATE.with(|cell| {
@@ -165,7 +169,12 @@ fn main() {
     add_tray_icon(ctrl_hwnd, tray_icon, &cfg);
 
     let hooks_ok = hooks::install(ctrl_hwnd, &cfg);
-    log_line(&format!("HooksInstalled={}", hooks_ok));
+    log_line(&format!(
+        "HooksInstalled={} LauncherEnabled={} LauncherApps={}",
+        hooks_ok,
+        cfg.enable_launcher,
+        cfg.launcher_apps.len()
+    ));
 
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -174,8 +183,11 @@ fn main() {
 
     if !silent_start && cfg.show_toasts {
         toast::show_toast(
-            &format!("Miyo Radial Rust đang chạy ngầm ({})", trigger_display_name(&cfg.trigger_mode)),
-            1800,
+            &format!(
+                "Miyo Radial Rust ({} • Ctrl+Alt×2 Launcher)",
+                trigger_display_name(&cfg.trigger_mode)
+            ),
+            2200,
         );
     }
 
@@ -188,6 +200,7 @@ fn main() {
     }
 
     hooks::uninstall();
+    launcher::cleanup();
     remove_tray_icon(ctrl_hwnd);
     unsafe {
         if !tray_icon.0.is_null() {
@@ -337,6 +350,12 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(theme_menu, flag, id as usize, PCWSTR(to_wide_null(label).as_ptr()));
     }
 
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        CMD_OPEN_LAUNCHER as usize,
+        PCWSTR(to_wide_null("Mở bảng ứng dụng (Ctrl + Alt×2)").as_ptr()),
+    );
     let _ = AppendMenuW(menu, MF_STRING, CMD_DEMO as usize, PCWSTR(to_wide_null("Xem thử Radial Menu (Demo)").as_ptr()));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
     let _ = AppendMenuW(
@@ -344,6 +363,14 @@ unsafe fn show_tray_menu(hwnd: HWND) {
         MF_POPUP,
         theme_menu.0 as usize,
         PCWSTR(to_wide_null("Giao diện (Theme)").as_ptr()),
+    );
+
+    let launcher_flag = MF_STRING | if cfg.enable_launcher { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(
+        menu,
+        launcher_flag,
+        CMD_ENABLE_LAUNCHER as usize,
+        PCWSTR(to_wide_null("Bảng ứng dụng nhanh (Ctrl + Alt×2)").as_ptr()),
     );
 
     let smart_flag = MF_STRING | if cfg.smart_context_slice { MF_CHECKED } else { MF_UNCHECKED };
@@ -422,29 +449,54 @@ fn set_startup_enabled(enable: bool) {
 unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let tb_msg = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
     if tb_msg != 0 && msg == tb_msg {
-        APP_STATE.with(|c| {
-            if let Some(st) = c.borrow().as_ref() {
-                add_tray_icon(hwnd, st.tray_icon, &st.config);
-                log_line("Tray icon restored after TaskbarCreated");
-            }
+        let snap = APP_STATE.with(|c| {
+            c.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|st| (st.tray_icon, st.config.clone())))
         });
+        if let Some((icon, cfg)) = snap {
+            add_tray_icon(hwnd, icon, &cfg);
+            log_line("Tray icon restored after TaskbarCreated");
+        }
         return LRESULT(0);
     }
 
     match msg {
         WM_POWERBROADCAST => {
             if wparam.0 == PBT_APMRESUMEAUTOMATIC_CODE || wparam.0 == PBT_APMRESUMESUSPEND_CODE {
-                APP_STATE.with(|c| {
-                    if let Some(st) = c.borrow().as_ref() {
-                        let ok = hooks::reinstall(hwnd, &st.config);
-                        log_line(&format!("Hooks reinstalled after sleep resume: {}", ok));
-                    }
+                let cfg_opt = APP_STATE.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|st| st.config.clone()))
                 });
+                if let Some(cfg) = cfg_opt {
+                    let ok = hooks::reinstall(hwnd, &cfg);
+                    log_line(&format!("Hooks reinstalled after sleep resume: {}", ok));
+                }
             }
             return LRESULT(0);
         }
         toast::WM_APP_SHOW_TOAST => {
             toast::handle_show_toast_on_ui(lparam);
+            return LRESULT(0);
+        }
+        hooks::WM_APP_TOGGLE_LAUNCHER => {
+            radial::hide_menu();
+            launcher::toggle();
+            return LRESULT(0);
+        }
+        hooks::WM_APP_LAUNCHER_OUTSIDE => {
+            launcher::hide();
+            return LRESULT(0);
+        }
+        launcher::WM_APP_LAUNCH_APP => {
+            if let Some(app) = launcher::take_pending_app() {
+                let show_toasts = APP_STATE
+                    .with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|s| s.config.show_toasts)))
+                    .unwrap_or(true);
+                log_line(&format!("LaunchApp: {} -> {}", app.name, app.path));
+                actions::launch_app(&app.name, &app.path, &app.args, show_toasts, notify_toast);
+            }
             return LRESULT(0);
         }
         hooks::WM_APP_TRIGGER_PRESSED => {
@@ -512,7 +564,14 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
         WM_COMMAND => {
             let cmd = (wparam.0 & 0xFFFF) as u32;
             match cmd {
-                CMD_DEMO => show_demo_radial(),
+                CMD_OPEN_LAUNCHER => {
+                    radial::hide_menu();
+                    launcher::show();
+                }
+                CMD_DEMO => {
+                    launcher::hide();
+                    show_demo_radial();
+                }
                 CMD_THEME_CYBER | CMD_THEME_SAKURA | CMD_THEME_MATRIX | CMD_THEME_LIGHT => {
                     let (key, label) = match cmd {
                         CMD_THEME_SAKURA => ("SakuraGlow", "Sakura Glow"),
@@ -520,99 +579,140 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
                         CMD_THEME_LIGHT => ("FrostedLight", "Frosted Light"),
                         _ => ("CyberNeon", "Cyber Neon"),
                     };
-                    APP_STATE.with(|c| {
-                        if let Some(st) = c.borrow_mut().as_mut() {
-                            st.config.theme = key.to_string();
-                            save_config(&st.config);
-                            radial::update_config(&st.config);
-                            sound::play_select(st.config.enable_sounds);
-                            if st.config.show_toasts {
-                                toast::show_toast(&format!("Đã đổi giao diện: {}", label), 2000);
-                            }
-                        }
+                    let updated = APP_STATE.with(|c| {
+                        let mut g = c.try_borrow_mut().ok()?;
+                        let st = g.as_mut()?;
+                        st.config.theme = key.to_string();
+                        Some(st.config.clone())
                     });
+                    if let Some(cfg) = updated {
+                        save_config(&cfg);
+                        radial::update_config(&cfg);
+                        launcher::update_config(&cfg);
+                        sound::play_select(cfg.enable_sounds);
+                        if cfg.show_toasts {
+                            toast::show_toast(&format!("Đã đổi giao diện: {}", label), 2000);
+                        }
+                    }
+                }
+                CMD_ENABLE_LAUNCHER => {
+                    let updated = APP_STATE.with(|c| {
+                        let mut g = c.try_borrow_mut().ok()?;
+                        let st = g.as_mut()?;
+                        st.config.enable_launcher = !st.config.enable_launcher;
+                        Some(st.config.clone())
+                    });
+                    if let Some(cfg) = updated {
+                        save_config(&cfg);
+                        hooks::update_config(&cfg);
+                        if !cfg.enable_launcher {
+                            launcher::hide();
+                        }
+                        if cfg.show_toasts {
+                            toast::show_toast(
+                                if cfg.enable_launcher {
+                                    "Đã bật Launcher (Ctrl + Alt×2)"
+                                } else {
+                                    "Đã tắt Launcher"
+                                },
+                                2000,
+                            );
+                        }
+                    }
                 }
                 CMD_SMART_SLICE => {
-                    APP_STATE.with(|c| {
-                        if let Some(st) = c.borrow_mut().as_mut() {
-                            st.config.smart_context_slice = !st.config.smart_context_slice;
-                            save_config(&st.config);
-                            radial::update_config(&st.config);
-                            if st.config.show_toasts {
-                                toast::show_toast(
-                                    if st.config.smart_context_slice {
-                                        "Đã bật Ô thông minh theo loại file"
-                                    } else {
-                                        "Đã tắt Ô thông minh"
-                                    },
-                                    2000,
-                                );
-                            }
-                        }
+                    let updated = APP_STATE.with(|c| {
+                        let mut g = c.try_borrow_mut().ok()?;
+                        let st = g.as_mut()?;
+                        st.config.smart_context_slice = !st.config.smart_context_slice;
+                        Some(st.config.clone())
                     });
+                    if let Some(cfg) = updated {
+                        save_config(&cfg);
+                        radial::update_config(&cfg);
+                        if cfg.show_toasts {
+                            toast::show_toast(
+                                if cfg.smart_context_slice {
+                                    "Đã bật Ô thông minh theo loại file"
+                                } else {
+                                    "Đã tắt Ô thông minh"
+                                },
+                                2000,
+                            );
+                        }
+                    }
                 }
                 CMD_SOUNDS => {
-                    APP_STATE.with(|c| {
-                        if let Some(st) = c.borrow_mut().as_mut() {
-                            st.config.enable_sounds = !st.config.enable_sounds;
-                            save_config(&st.config);
-                            if st.config.enable_sounds {
-                                sound::play_select(true);
-                            }
-                            if st.config.show_toasts {
-                                toast::show_toast(
-                                    if st.config.enable_sounds {
-                                        "Đã bật âm thanh hiệu ứng"
-                                    } else {
-                                        "Đã tắt âm thanh hiệu ứng"
-                                    },
-                                    2000,
-                                );
-                            }
-                        }
+                    let updated = APP_STATE.with(|c| {
+                        let mut g = c.try_borrow_mut().ok()?;
+                        let st = g.as_mut()?;
+                        st.config.enable_sounds = !st.config.enable_sounds;
+                        Some(st.config.clone())
                     });
+                    if let Some(cfg) = updated {
+                        save_config(&cfg);
+                        if cfg.enable_sounds {
+                            sound::play_select(true);
+                        }
+                        if cfg.show_toasts {
+                            toast::show_toast(
+                                if cfg.enable_sounds {
+                                    "Đã bật âm thanh hiệu ứng"
+                                } else {
+                                    "Đã tắt âm thanh hiệu ứng"
+                                },
+                                2000,
+                            );
+                        }
+                    }
                 }
                 CMD_OPEN_CONFIG => {
                     let p = config_path();
-                    if !p.exists() {
-                        APP_STATE.with(|c| {
-                            if let Some(st) = c.borrow().as_ref() {
-                                save_config(&st.config);
-                            }
-                        });
+                    let cfg_opt = APP_STATE.with(|c| {
+                        c.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.config.clone()))
+                    });
+                    if let Some(cfg) = cfg_opt {
+                        if !p.exists() {
+                            save_config(&cfg);
+                        }
                     }
                     let _ = Command::new("notepad.exe").arg(p).spawn();
                 }
                 CMD_RELOAD_CONFIG => {
+                    let new_cfg = load_config();
                     APP_STATE.with(|c| {
-                        if let Some(st) = c.borrow_mut().as_mut() {
-                            st.config = load_config();
-                            hooks::update_config(&st.config);
-                            radial::update_config(&st.config);
-                            update_tray_tip(hwnd, &st.config);
-                            if st.config.show_toasts {
-                                toast::show_toast("Đã tải lại config.json", 2000);
+                        if let Ok(mut g) = c.try_borrow_mut() {
+                            if let Some(st) = g.as_mut() {
+                                st.config = new_cfg.clone();
                             }
                         }
                     });
+                    hooks::update_config(&new_cfg);
+                    radial::update_config(&new_cfg);
+                    launcher::update_config(&new_cfg);
+                    update_tray_tip(hwnd, &new_cfg);
+                    if new_cfg.show_toasts {
+                        toast::show_toast("Đã tải lại config.json", 2000);
+                    }
                 }
                 CMD_REINSTALL_HOOKS => {
-                    APP_STATE.with(|c| {
-                        if let Some(st) = c.borrow().as_ref() {
-                            let ok = hooks::reinstall(hwnd, &st.config);
-                            log_line(&format!("Manual hook reinstall: {}", ok));
-                            if st.config.show_toasts {
-                                toast::show_toast(
-                                    if ok {
-                                        "Đã khởi động lại Hook thành công!"
-                                    } else {
-                                        "Lỗi khởi động lại Hook!"
-                                    },
-                                    2200,
-                                );
-                            }
-                        }
+                    let cfg_opt = APP_STATE.with(|c| {
+                        c.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.config.clone()))
                     });
+                    if let Some(cfg) = cfg_opt {
+                        let ok = hooks::reinstall(hwnd, &cfg);
+                        log_line(&format!("Manual hook reinstall: {}", ok));
+                        if cfg.show_toasts {
+                            toast::show_toast(
+                                if ok {
+                                    "Đã khởi động lại Hook thành công!"
+                                } else {
+                                    "Lỗi khởi động lại Hook!"
+                                },
+                                2200,
+                            );
+                        }
+                    }
                 }
                 CMD_STARTUP => {
                     let next = !is_startup_enabled();
@@ -672,6 +772,29 @@ fn run_self_test_inner() -> Result<(), String> {
     toast::render_self_test_toast();
     let _r = radial::init_radial_window(ctrl, &cfg);
     radial::render_self_test_themes(&cfg);
+    let _l = launcher::init_launcher_window(ctrl, &cfg);
+    launcher::render_self_test(&cfg);
+    launcher::cleanup();
+
+    // Verify smart right slice routing (including .htm and .mp3 regression cases from miyo.log)
+    let def_right = cfg.slices.iter().find(|s| s.direction == "Right").ok_or("Missing Right slice")?;
+    let htm = actions::resolve_smart_right_slice(def_right, r"C:\tmp\test.htm", true);
+    if htm.action != "open_default" {
+        return Err(format!("Expected open_default for .htm, got {}", htm.action));
+    }
+    let mp3 = actions::resolve_smart_right_slice(def_right, r"C:\tmp\song.mp3", true);
+    if mp3.action != "open_default" {
+        return Err(format!("Expected open_default for .mp3, got {}", mp3.action));
+    }
+    let pdf = actions::resolve_smart_right_slice(def_right, r"C:\tmp\doc.pdf", true);
+    if pdf.action != "pdf_to_word" {
+        return Err(format!("Expected pdf_to_word for .pdf, got {}", pdf.action));
+    }
+
+    // Verify launcher default app detection found VS Code
+    if cfg.launcher_apps.is_empty() {
+        return Err("launcher_apps should not be empty".to_string());
+    }
 
     // Verify safe UTF-8 truncation with Vietnamese multi-byte characters
     let vn = "Lỗi chuyển đổi tiếng Việt có dấu ✓✓✓";

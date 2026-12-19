@@ -73,13 +73,39 @@ pub fn resolve_smart_right_slice(default_slice: &SliceConfig, target_path: &str,
             command: String::new(),
             accent_color: "#F472B6".to_string(),
         },
-        "txt" | "py" | "cs" | "rs" | "toml" | "js" | "ts" | "json" | "html" | "css" | "md" | "xml" | "csv" | "log" => SliceConfig {
+        "txt" | "py" | "cs" | "rs" | "toml" | "js" | "ts" | "jsx" | "tsx" | "json" | "html" | "css" | "md"
+        | "xml" | "csv" | "log" | "svg" | "yaml" | "yml" | "ini" | "bat" | "ps1" | "sh" | "c" | "cpp" | "h"
+        | "java" | "go" => SliceConfig {
             direction: "Right".to_string(),
             label: "VS Code".to_string(),
             icon: "\u{E943}".to_string(),
             action: "open_vscode".to_string(),
             command: String::new(),
             accent_color: "#38BDF8".to_string(),
+        },
+        "htm" | "url" => SliceConfig {
+            direction: "Right".to_string(),
+            label: "Trình duyệt".to_string(),
+            icon: "\u{E774}".to_string(),
+            action: "open_default".to_string(),
+            command: String::new(),
+            accent_color: "#38BDF8".to_string(),
+        },
+        "mp3" | "wav" | "flac" | "m4a" | "ogg" | "mp4" | "mkv" | "avi" | "mov" | "webm" => SliceConfig {
+            direction: "Right".to_string(),
+            label: "Phát ngay".to_string(),
+            icon: "\u{E768}".to_string(),
+            action: "open_default".to_string(),
+            command: String::new(),
+            accent_color: "#F472B6".to_string(),
+        },
+        "exe" | "msi" | "lnk" => SliceConfig {
+            direction: "Right".to_string(),
+            label: "Mở nhanh".to_string(),
+            icon: "\u{E768}".to_string(),
+            action: "open_default".to_string(),
+            command: String::new(),
+            accent_color: "#34D399".to_string(),
         },
         "docx" | "doc" | "xlsx" | "xls" | "pptx" | "ppt" => SliceConfig {
             direction: "Right".to_string(),
@@ -117,6 +143,21 @@ pub fn execute_action(slice: &SliceConfig, target_path: &str, show_toasts: bool,
             } else {
                 toast(&format!("Đã copy đường dẫn: {}", file_name), 2000);
             }
+        }
+        "copy_filename" => {
+            if let Err(e) = copy_to_clipboard(&file_name) {
+                toast(&format!("Lỗi copy: {}", e), 2600);
+            } else {
+                toast(&format!("Đã copy tên: {}", file_name), 2000);
+            }
+        }
+        "open_default" => {
+            open_default(target_path);
+            toast(&format!("Đang mở: {}", file_name), 2000);
+        }
+        "reveal_folder" => {
+            reveal_in_explorer(target_path);
+            toast("Đã mở thư mục chứa file", 2000);
         }
         "open_vscode" => {
             open_in_vscode(target_path);
@@ -292,6 +333,78 @@ fn show_properties(target_path: &str) {
     };
     unsafe {
         let _ = ShellExecuteExW(&mut info);
+    }
+}
+
+fn open_default(target_path: &str) {
+    let verb = to_wide_null("open");
+    let file = to_wide_null(target_path);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOW.0,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = ShellExecuteExW(&mut info);
+    }
+}
+
+fn reveal_in_explorer(target_path: &str) {
+    let _ = Command::new("explorer.exe")
+        .arg(format!("/select,\"{}\"", target_path))
+        .spawn();
+}
+
+pub fn launch_app(name: &str, path: &str, args: &str, show_toasts: bool, notify: ToastFn) {
+    let trimmed_path = path.trim();
+    if trimmed_path.is_empty() {
+        if show_toasts {
+            notify(&format!("Chưa cấu hình đường dẫn cho {}", name), 2600);
+        }
+        return;
+    }
+
+    let trimmed_args = args.trim();
+    let res = if trimmed_args.is_empty() {
+        let verb = to_wide_null("open");
+        let file = to_wide_null(trimmed_path);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            nShow: SW_SHOW.0,
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut info) }.map_err(|e| format!("{}", e))
+    } else {
+        let verb = to_wide_null("open");
+        let file = to_wide_null(trimmed_path);
+        let params = to_wide_null(trimmed_args);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(params.as_ptr()),
+            nShow: SW_SHOW.0,
+            ..Default::default()
+        };
+        unsafe { ShellExecuteExW(&mut info) }.map_err(|e| format!("{}", e))
+    };
+
+    match res {
+        Ok(()) => {
+            if show_toasts {
+                notify(&format!("Đang mở {}...", name), 1800);
+            }
+        }
+        Err(e) => {
+            log_line(&format!("launch_app failed for {} ({}): {}", name, trimmed_path, e));
+            if show_toasts {
+                notify(&format!("Không mở được {}: {}", name, e), 3000);
+            }
+        }
     }
 }
 

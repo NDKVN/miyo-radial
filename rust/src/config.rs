@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
@@ -20,6 +20,23 @@ pub struct SliceConfig {
     pub action: String,
     #[serde(default)]
     pub command: String,
+    #[serde(default)]
+    pub accent_color: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct LauncherApp {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub icon_path: String,
+    #[serde(default)]
+    pub fallback_glyph: String,
     #[serde(default)]
     pub accent_color: String,
 }
@@ -47,6 +64,10 @@ pub struct AppConfig {
     pub enable_sounds: bool,
     #[serde(default = "default_true")]
     pub smart_context_slice: bool,
+    #[serde(default = "default_true")]
+    pub enable_launcher: bool,
+    #[serde(default = "default_launcher_apps")]
+    pub launcher_apps: Vec<LauncherApp>,
     #[serde(default)]
     pub slices: Vec<SliceConfig>,
 }
@@ -76,9 +97,223 @@ impl Default for AppConfig {
             theme: default_theme(),
             enable_sounds: true,
             smart_context_slice: true,
+            enable_launcher: true,
+            launcher_apps: default_launcher_apps(),
             slices: default_slices(),
         }
     }
+}
+
+fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
+    paths.iter().find(|p| p.exists()).cloned()
+}
+
+fn find_latest_discord_exe(local_app: &str) -> Option<PathBuf> {
+    let dir = Path::new(local_app).join("Discord");
+    let mut best: Option<(String, PathBuf)> = None;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("app-") {
+                let candidate = entry.path().join("Discord.exe");
+                if candidate.exists() {
+                    if best.as_ref().map(|(bn, _)| name > *bn).unwrap_or(true) {
+                        best = Some((name, candidate));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+fn push_if_found(
+    apps: &mut Vec<LauncherApp>,
+    name: &str,
+    candidates: &[PathBuf],
+    args: &str,
+    icon_override: Option<PathBuf>,
+    glyph: &str,
+    accent: &str,
+) {
+    if let Some(p) = first_existing(candidates) {
+        let path_str = p.to_string_lossy().to_string();
+        let icon_str = icon_override
+            .map(|ip| ip.to_string_lossy().to_string())
+            .unwrap_or_else(|| path_str.clone());
+        apps.push(LauncherApp {
+            name: name.to_string(),
+            path: path_str,
+            args: args.to_string(),
+            icon_path: icon_str,
+            fallback_glyph: glyph.to_string(),
+            accent_color: accent.to_string(),
+        });
+    }
+}
+
+pub fn default_launcher_apps() -> Vec<LauncherApp> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let roaming = std::env::var("APPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_default();
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+
+    let mut apps = Vec::new();
+
+    push_if_found(
+        &mut apps,
+        "VS Code",
+        &[
+            Path::new(&local).join(r"Programs\Microsoft VS Code\Code.exe"),
+            Path::new(&pf).join(r"Microsoft VS Code\Code.exe"),
+        ],
+        "",
+        None,
+        "\u{E943}",
+        "#38BDF8",
+    );
+    push_if_found(
+        &mut apps,
+        "Antigravity",
+        &[Path::new(&local).join(r"Programs\Antigravity\Antigravity.exe")],
+        "",
+        None,
+        "\u{E99A}",
+        "#A78BFA",
+    );
+    push_if_found(
+        &mut apps,
+        "Chrome",
+        &[
+            Path::new(&pf).join(r"Google\Chrome\Application\chrome.exe"),
+            Path::new(&pf86).join(r"Google\Chrome\Application\chrome.exe"),
+            Path::new(&local).join(r"Google\Chrome\Application\chrome.exe"),
+        ],
+        "",
+        None,
+        "\u{E774}",
+        "#FBBF24",
+    );
+    push_if_found(
+        &mut apps,
+        "Edge",
+        &[
+            Path::new(&pf86).join(r"Microsoft\Edge\Application\msedge.exe"),
+            Path::new(&pf).join(r"Microsoft\Edge\Application\msedge.exe"),
+        ],
+        "",
+        None,
+        "\u{EB41}",
+        "#60A5FA",
+    );
+    push_if_found(
+        &mut apps,
+        "Terminal",
+        &[
+            Path::new(&local).join(r"Microsoft\WindowsApps\wt.exe"),
+            PathBuf::from(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"),
+        ],
+        "",
+        None,
+        "\u{E756}",
+        "#94A3B8",
+    );
+    push_if_found(
+        &mut apps,
+        "Explorer",
+        &[PathBuf::from(r"C:\Windows\explorer.exe")],
+        "",
+        None,
+        "\u{E8B7}",
+        "#F59E0B",
+    );
+    push_if_found(
+        &mut apps,
+        "Zalo",
+        &[Path::new(&local).join(r"Programs\Zalo\Zalo.exe")],
+        "",
+        None,
+        "\u{E8BD}",
+        "#3B82F6",
+    );
+    let discord_icon = find_latest_discord_exe(&local);
+    push_if_found(
+        &mut apps,
+        "Discord",
+        &[Path::new(&local).join(r"Discord\Update.exe")],
+        "--processStart Discord.exe",
+        discord_icon,
+        "\u{E8BD}",
+        "#818CF8",
+    );
+    push_if_found(
+        &mut apps,
+        "Telegram",
+        &[Path::new(&roaming).join(r"Telegram Desktop\Telegram.exe")],
+        "",
+        None,
+        "\u{E724}",
+        "#38BDF8",
+    );
+    push_if_found(
+        &mut apps,
+        "Word",
+        &[
+            Path::new(&pf).join(r"Microsoft Office\root\Office16\WINWORD.EXE"),
+            Path::new(&pf86).join(r"Microsoft Office\root\Office16\WINWORD.EXE"),
+        ],
+        "",
+        None,
+        "\u{E8A5}",
+        "#2563EB",
+    );
+    push_if_found(
+        &mut apps,
+        "Excel",
+        &[
+            Path::new(&pf).join(r"Microsoft Office\root\Office16\EXCEL.EXE"),
+            Path::new(&pf86).join(r"Microsoft Office\root\Office16\EXCEL.EXE"),
+        ],
+        "",
+        None,
+        "\u{E9F9}",
+        "#10B981",
+    );
+    push_if_found(
+        &mut apps,
+        "PowerPoint",
+        &[
+            Path::new(&pf).join(r"Microsoft Office\root\Office16\POWERPNT.EXE"),
+            Path::new(&pf86).join(r"Microsoft Office\root\Office16\POWERPNT.EXE"),
+        ],
+        "",
+        None,
+        "\u{E8A1}",
+        "#F97316",
+    );
+
+    if apps.len() < 4 {
+        push_if_found(
+            &mut apps,
+            "Notepad",
+            &[PathBuf::from(r"C:\Windows\System32\notepad.exe")],
+            "",
+            None,
+            "\u{E70B}",
+            "#64748B",
+        );
+        push_if_found(
+            &mut apps,
+            "Task Manager",
+            &[PathBuf::from(r"C:\Windows\System32\Taskmgr.exe")],
+            "",
+            None,
+            "\u{E9D9}",
+            "#22C55E",
+        );
+    }
+
+    apps
 }
 
 pub fn default_slices() -> Vec<SliceConfig> {
@@ -178,6 +413,9 @@ pub fn load_config() -> AppConfig {
                     }
                     if cfg.slices.is_empty() {
                         cfg.slices = default_slices();
+                    }
+                    if cfg.launcher_apps.is_empty() {
+                        cfg.launcher_apps = default_launcher_apps();
                     }
                     cfg
                 }

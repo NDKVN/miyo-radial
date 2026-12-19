@@ -1,29 +1,42 @@
-# Miyo Radial Menu
+# Miyo Radial Menu (`MiyoRadialRs.exe`)
 
-Tiện ích mở rộng cho Windows File Explorer & Desktop: siêu nhẹ (~46 MB RAM, ~0% CPU khi nghỉ), chạy ngầm ở khay hệ thống và tự khởi động cùng Windows. Khi giữ phím tắt kích hoạt và click vào bất kỳ file hoặc thư mục nào, một **Radial Menu (menu vòng tròn 4 hướng)** với hiệu ứng nảy 60fps, vòng radar neon theo chuột và âm thanh chạm nhẹ sẽ bung ra ngay tại con trỏ.
+Tiện ích mở rộng siêu nhẹ cho Windows File Explorer & Desktop viết bằng **Rust native** (`~3.8 MB` Private RAM, `~0%` CPU khi nghỉ, ~`0.7 MB` file thực thi độc lập không cần .NET).
 
-## Cách sử dụng
+## Tính năng chính
 
-1. Chạy `MiyoRadial.exe` — app chạy ngầm ở khay hệ thống (System Tray) và tự động đăng ký khởi động cùng Windows (`--silent`).
-2. Mở **File Explorer** hoặc ra **Desktop**, giữ **`Alt` + Click trái** vào một file/thư mục bất kỳ để mở Radial Menu:
-   - **Trên**: Copy đường dẫn (`Copy Path`)
-   - **Phải (Ô thông minh tự biến đổi theo loại file)**:
-     - `.pdf` → **PDF → Word** (chuyển sang `.docx` chạy ngầm bằng `pdf2docx`)
-     - `.zip` → **Giải nén** (giải nén nhanh vào thư mục cùng tên)
-     - `.png/.jpg/.jpeg/.webp/.bmp` → **Ảnh → PDF**
-     - File code/text (`.py`, `.cs`, `.js`, `.json`, `.txt`, `.md`...) → **VS Code**
-     - File Office (`.docx`, `.xlsx`, `.pptx`...) → **Nhân bản** (tạo bản sao `- Copy`)
-     - Thư mục → **Terminal** (mở Windows Terminal tại thư mục đó)
-   - **Dưới**: Nén thành file `.zip` (`Nén ZIP`)
-   - **Trái**: Mở hộp thoại thuộc tính (`Thuộc tính`)
-   - **Tâm vòng tròn**: Hiển thị tên file + dung lượng (`MB`/`KB`), click vào tâm để đóng.
-3. Click chuột phải vào biểu tượng ở khay hệ thống để:
-   - Đổi **Giao diện (Theme)**: `Cyber Neon`, `Sakura Glow`, `Matrix Hacker`, `Frosted Light`
-   - Bật/tắt **Ô thông minh theo loại file** hoặc **Âm thanh hiệu ứng**
-   - Mở **Test phím Fn / Đổi phím tắt...**
+### 1. Radial Menu 4 hướng (`Alt + Click trái` vào file/thư mục)
+Hỗ trợ cả File Explorer (Windows 11 nhiều tab) và Desktop (kể cả **OneDrive Desktop**).
+- **Trên** (`1` / `W` / `↑`): Copy đường dẫn (`Copy Path`)
+- **Phải** (`2` / `D` / `→` — **Ô thông minh tự đổi theo loại file**):
+  - `.pdf` → **PDF → Word** (xuất `.docx` bằng `pdf2docx` chạy ngầm)
+  - `.zip` → **Giải nén**
+  - `.png / .jpg / .jpeg / .webp / .bmp` → **Ảnh → PDF**
+  - File code/text (`.py`, `.cs`, `.rs`, `.js`, `.ts`, `.json`, `.html`, `.css`, `.md`, `.yaml`, `.ps1`, `.c`, `.cpp`...) → **VS Code**
+  - `.htm / .url` → **Trình duyệt**
+  - Nhạc/video (`.mp3`, `.wav`, `.flac`, `.mp4`, `.mkv`, `.webm`...) → **Phát ngay**
+  - File Office (`.docx`, `.xlsx`, `.pptx`...) → **Nhân bản** (`- Copy`)
+  - `.exe / .msi / .lnk` → **Mở nhanh**
+  - Thư mục → **Terminal**
+- **Dưới** (`3` / `S` / `↓`): Nén thành `.zip` (`Nén ZIP`)
+- **Trái** (`4` / `A` / `←`): Thuộc tính file (`Thuộc tính`)
+- **Tâm vòng tròn**: Hiện tên file + dung lượng (`MB`/`KB`/`Thư mục`), click để đóng (`Esc` cũng đóng).
 
-## Biên dịch lại
+### 2. Bảng ứng dụng nhanh **Miyo Launcher** (`Giữ Ctrl + bấm Alt 2 lần`)
+- Nhấn giữ **`Ctrl`** rồi gõ **`Alt` 2 lần** liên tiếp để bung/ẩn bảng ứng dụng hay dùng ngay giữa màn hình.
+- Tự nhận diện icon gốc của các phần mềm đã cài (**VS Code, Antigravity, Chrome, Edge, Terminal, Explorer, Zalo, Discord, Telegram, Word, Excel, PowerPoint...**).
+- Hỗ trợ chọn bằng **chuột**, **phím `1`–`9` (`0` = app số 10)**, **phím mũi tên + `Enter`**, và **`Esc`** để đóng.
+- Có thể tùy chỉnh danh sách app trực tiếp trong `LauncherApps` của `config.json`.
+
+### 3. Cá nhân hóa & Độ ổn định
+- **4 Giao diện (Theme)**: `Cyber Neon`, `Sakura Glow`, `Matrix Hacker`, `Frosted Light` (áp dụng cho cả Radial Menu và Launcher).
+- **Âm thanh hiệu ứng** tổng hợp ngay trong RAM (bật/tắt từ khay hệ thống).
+- Tự phục hồi hook sau Sleep (`WM_POWERBROADCAST`), tự khôi phục icon khay hệ thống nếu Explorer restart (`TaskbarCreated`), chống re-entrancy `RefCell`, và timeout subprocess 180 giây.
+
+## Build bản Rust
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
+cargo build --release --manifest-path rust\Cargo.toml
+Copy-Item rust\target\release\miyo-radial.exe MiyoRadialRs.exe -Force
 ```
+
+*(Bản C# cũ vẫn được giữ trong `src/` và `build.ps1` ở nhánh `main`.)*

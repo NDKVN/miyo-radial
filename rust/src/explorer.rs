@@ -1,7 +1,6 @@
-use crate::actions::to_wide_null;
 use crate::config::log_line;
 use std::path::{Path, PathBuf};
-use windows::core::{Interface, BSTR, GUID, VARIANT};
+use windows::core::{Interface, BSTR, GUID, PWSTR, VARIANT};
 use windows::Win32::Foundation::{HWND, MAX_PATH, POINT};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IServiceProvider, CLSCTX_INPROC_SERVER,
@@ -13,8 +12,9 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    IFolderView, IPersistFolder2, IShellBrowser, IShellWindows, IWebBrowser2, SHGetPathFromIDListW,
-    SID_STopLevelBrowser, ShellWindows,
+    FOLDERID_Desktop, FOLDERID_PublicDesktop, IFolderView, IPersistFolder2, IShellBrowser, IShellWindows,
+    IWebBrowser2, SHGetKnownFolderPath, SHGetPathFromIDListW, SID_STopLevelBrowser, ShellWindows,
+    KNOWN_FOLDER_FLAG,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetParent, GA_ROOT};
 
@@ -161,11 +161,46 @@ unsafe fn get_child_text(uia: &IUIAutomation, parent: &IUIAutomationElement, aut
     child.CurrentName().ok().map(|b| b.to_string())
 }
 
+unsafe fn known_folder_path(folder_id: &GUID) -> Option<PathBuf> {
+    let raw: PWSTR = SHGetKnownFolderPath(folder_id, KNOWN_FOLDER_FLAG(0), None).ok()?;
+    if raw.0.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while *raw.0.add(len) != 0 {
+        len += 1;
+    }
+    let s = String::from_utf16_lossy(std::slice::from_raw_parts(raw.0, len));
+    CoTaskMemFree(Some(raw.0 as *const _));
+    if s.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(s))
+    }
+}
+
 fn resolve_on_desktop(item_name: &str) -> Option<String> {
+    // Handles OneDrive-redirected Desktop (e.g. C:\Users\<user>\OneDrive\Desktop) directly!
+    if let Some(desktop) = unsafe { known_folder_path(&FOLDERID_Desktop) } {
+        if let Some(f) = match_in_directory(&desktop, item_name) {
+            return Some(f);
+        }
+    }
+    if let Some(pub_desktop) = unsafe { known_folder_path(&FOLDERID_PublicDesktop) } {
+        if let Some(f) = match_in_directory(&pub_desktop, item_name) {
+            return Some(f);
+        }
+    }
     let user_profile = std::env::var("USERPROFILE").unwrap_or_default();
     let user_desktop = Path::new(&user_profile).join("Desktop");
     if let Some(f) = match_in_directory(&user_desktop, item_name) {
         return Some(f);
+    }
+    if let Ok(onedrive) = std::env::var("OneDrive") {
+        let od_desktop = Path::new(&onedrive).join("Desktop");
+        if let Some(f) = match_in_directory(&od_desktop, item_name) {
+            return Some(f);
+        }
     }
     let pub_desktop = PathBuf::from(r"C:\Users\Public\Desktop");
     match_in_directory(&pub_desktop, item_name)
@@ -291,6 +326,5 @@ fn match_in_directory(dir: &Path, item_name: &str) -> Option<String> {
             }
         }
     }
-    let _ = to_wide_null("");
     None
 }
