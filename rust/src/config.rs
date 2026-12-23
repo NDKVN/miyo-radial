@@ -2,10 +2,11 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -391,12 +392,37 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+pub fn data_dir() -> PathBuf {
+    DATA_DIR
+        .get_or_init(|| {
+            let dir = exe_dir();
+            let cfg_file = dir.join("config.json");
+            if cfg_file.is_file() && OpenOptions::new().append(true).open(&cfg_file).is_ok() {
+                return dir;
+            }
+            let probe = dir.join(format!(".miyo_probe_{}", std::process::id()));
+            if OpenOptions::new().create_new(true).write(true).open(&probe).is_ok() {
+                let _ = fs::remove_file(&probe);
+                return dir;
+            }
+            let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+            let fallback = if !local.is_empty() {
+                Path::new(&local).join("MiyoRadial")
+            } else {
+                std::env::temp_dir().join("MiyoRadial")
+            };
+            let _ = fs::create_dir_all(&fallback);
+            fallback
+        })
+        .clone()
+}
+
 pub fn config_path() -> PathBuf {
-    exe_dir().join("config.json")
+    data_dir().join("config.json")
 }
 
 pub fn log_path() -> PathBuf {
-    exe_dir().join("miyo.log")
+    data_dir().join("miyo.log")
 }
 
 pub fn init_log() {

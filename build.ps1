@@ -13,6 +13,11 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
+Get-Process -Name 'MiyoRadial' -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Milliseconds 250
+
 Copy-Item $targetExe $outExe -Force
-$sizeKb = [Math]::Round((Get-Item $outExe).Length / 1KB, 1)
-Write-Host "Built $outExe ($sizeKb KB)"
+$item = Get-Item $outExe
+$sizeKb = [Math]::Round($item.Length / 1KB, 1)
+$vi = $item.VersionInfo
+Write-Host "Built $outExe ($sizeKb KB) | $($vi.ProductName) v$($vi.FileVersion)"

@@ -11,7 +11,7 @@ mod toast;
 
 use crate::actions::to_wide_null;
 use crate::config::{
-    config_path, exe_dir, init_log, load_config, log_line, safe_tail, save_config, trigger_display_name, AppConfig,
+    config_path, data_dir, init_log, load_config, log_line, safe_tail, save_config, trigger_display_name, AppConfig,
 };
 use std::cell::RefCell;
 use std::fs;
@@ -800,7 +800,7 @@ unsafe extern "system" fn controller_wndproc(hwnd: HWND, msg: u32, wparam: WPARA
 }
 
 fn run_self_test() -> i32 {
-    let log_p = exe_dir().join("self_test.log");
+    let log_p = data_dir().join("self_test.log");
     match run_self_test_inner() {
         Ok(()) => {
             let _ = fs::write(&log_p, "SELF_TEST_OK");

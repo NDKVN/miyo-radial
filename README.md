@@ -1,6 +1,6 @@
 # Miyo Radial (`MiyoRadial.exe`)
 
-Tiện ích mở rộng siêu nhẹ cho Windows File Explorer & Desktop viết bằng **Rust native** (`~3.8 MB` Private RAM, `~0%` CPU khi nghỉ, file thực thi độc lập không cần .NET).
+Tiện ích mở rộng siêu nhẹ cho Windows File Explorer & Desktop viết bằng **Rust native** (`~3.8 MB` Private RAM, `~0%` CPU khi nghỉ, **1 file `.exe` Portable độc lập** đã nhúng sẵn icon riêng, manifest DPI Per-Monitor V2, thông tin ứng dụng và script PDF/Ảnh — copy đi đâu cũng chạy ngay, không cần .NET hay thư mục `scripts/` đi kèm).
 
 ## Tính năng chính
 

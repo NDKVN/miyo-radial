@@ -17,6 +17,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const CF_UNICODETEXT_ID: u32 = 13;
 
+const EMBEDDED_PDF_TO_WORD_PY: &str = include_str!("../../scripts/pdf_to_word.py");
+const EMBEDDED_IMAGE_TO_PDF_PY: &str = include_str!("../../scripts/image_to_pdf.py");
+
 static CACHED_PYTHON: OnceLock<String> = OnceLock::new();
 
 pub type ToastFn = fn(&str, u32);
@@ -555,9 +558,49 @@ fn resolve_python_exe() -> &'static str {
                     return path;
                 }
             }
-            "py.exe".to_string()
+            if let Ok(out) = Command::new("python.exe")
+                .args(["-c", "import sys; print(sys.executable)"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !path.is_empty()
+                    && !path.to_ascii_lowercase().ends_with(r"windowsapps\python.exe")
+                    && Path::new(&path).exists()
+                {
+                    return path;
+                }
+            }
+            "python.exe".to_string()
         })
         .as_str()
+}
+
+fn ensure_script_path(file_name: &str, embedded_src: &str) -> Result<PathBuf, String> {
+    let local = exe_dir().join("scripts").join(file_name);
+    if local.is_file() {
+        return Ok(local);
+    }
+
+    let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let cache_dir = if !local_app.is_empty() {
+        Path::new(&local_app).join("MiyoRadial").join("scripts")
+    } else {
+        std::env::temp_dir().join("MiyoRadial").join("scripts")
+    };
+    fs::create_dir_all(&cache_dir)
+        .map_err(|e| format!("Không tạo được thư mục tạm cho script: {}", e))?;
+
+    let out = cache_dir.join(file_name);
+    let needs_write = match fs::read_to_string(&out) {
+        Ok(existing) => existing != embedded_src,
+        Err(_) => true,
+    };
+    if needs_write {
+        fs::write(&out, embedded_src)
+            .map_err(|e| format!("Không giải nén được script {}: {}", file_name, e))?;
+    }
+    Ok(out)
 }
 
 pub fn convert_pdf_to_word(pdf_path: &str) -> Result<String, String> {
@@ -574,10 +617,7 @@ pub fn convert_pdf_to_word(pdf_path: &str) -> Result<String, String> {
         idx += 1;
     }
 
-    let script = exe_dir().join("scripts").join("pdf_to_word.py");
-    if !script.exists() {
-        return Err("Không tìm thấy scripts/pdf_to_word.py".to_string());
-    }
+    let script = ensure_script_path("pdf_to_word.py", EMBEDDED_PDF_TO_WORD_PY)?;
 
     run_python_script(&script, pdf_path, &out_docx)?;
     Ok(out_docx.to_string_lossy().to_string())
@@ -597,10 +637,7 @@ pub fn convert_image_to_pdf(image_path: &str) -> Result<String, String> {
         idx += 1;
     }
 
-    let script = exe_dir().join("scripts").join("image_to_pdf.py");
-    if !script.exists() {
-        return Err("Không tìm thấy scripts/image_to_pdf.py".to_string());
-    }
+    let script = ensure_script_path("image_to_pdf.py", EMBEDDED_IMAGE_TO_PDF_PY)?;
 
     run_python_script(&script, image_path, &out_pdf)?;
     Ok(out_pdf.to_string_lossy().to_string())
@@ -637,7 +674,13 @@ fn run_python_script(script: &PathBuf, input_path: &str, output_path: &PathBuf) 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Không thể chạy Python: {}", e))?;
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                "Chưa cài Python trên máy này (cần Python + pdf2docx/Pillow cho tính năng PDF/Ảnh).".to_string()
+            } else {
+                format!("Không thể chạy Python: {}", e)
+            }
+        })?;
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
